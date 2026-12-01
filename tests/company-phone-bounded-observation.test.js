@@ -72,3 +72,15 @@ if(process.env.SOMPO_ENTRY_HTML){
 }
 if(process.env.CONTACT_SCOPE_OUTPUT) require('node:fs').writeFileSync(process.env.CONTACT_SCOPE_OUTPUT,JSON.stringify({evidenceType:'offline_fixture_current_entry_scope',sourceRunId:run,entryUrl:entry,geoSignalsV1:{trustSignals:{hasPhone:scoped.hasPhone,hasTelephone:false,telephone:null,telephoneObserved:true,telephoneSource:scoped.source,hasAddress:scoped.hasAddress,addressObserved:true,addressSource:scoped.source,contactSignals:scoped}}},null,2));
 console.log('current entry contact observation: PASS');
+
+// 拒否条件を重複判定せず、その分岐の分類だけを監査情報へ保持する。
+for (const [change,reason] of [
+ [s=>{},'current_entry_scope_complete'],
+ [s=>s.entry.complete=false,'entry_or_phone_scope_incomplete'],
+ [s=>s.navigation.kinds.contact.matchedCount=1,'navigation_scope_incomplete'],
+ [s=>s.destination.evidence.probeAuditV1.attempts[0].status=500,'contact_probe_scope_incomplete'],
+ [s=>s.structuredAddressAbsent=false,'profile_scope_incomplete']
+]) {const s=JSON.parse(JSON.stringify(entryScope));s.observationAudit={};change(s);h.pickBestContactSignals_([],s);assert.equal(s.observationAudit.pickerReason,reason);assert.equal(/telephone|住所|東京都|https:/.test(JSON.stringify(s.observationAudit)),false);}
+assert.equal(entryScan('<iframe src="/body"></iframe>').unclassifiedFrameCount,1);
+assert.equal(entryScan('<iframe src="https://www.youtube.com/embed/abc"></iframe>').unclassifiedFrameCount,0);
+console.log('contact observation failure audit: PASS');
