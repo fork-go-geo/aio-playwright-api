@@ -84,3 +84,49 @@ for (const [change,reason] of [
 assert.equal(entryScan('<iframe src="/body"></iframe>').unclassifiedFrameCount,1);
 assert.equal(entryScan('<iframe src="https://www.youtube.com/embed/abc"></iframe>').unclassifiedFrameCount,0);
 console.log('contact observation failure audit: PASS');
+
+// 実際のentry DOM評価関数を、ネットワークを遮断したブラウザで反証する。
+if(process.env.CONTACT_DOM_BROWSER === '1') (async()=>{
+ const fs=require('node:fs'),{chromium}=require('playwright');
+ const source=fs.readFileSync(require.resolve('../index.js'),'utf8');
+ const start=source.indexOf('const entryDom = await opts.page.evaluate(() => {',source.indexOf('const contactObservationAudit ='));
+ const end=source.indexOf('\n        });',start);
+ const readDom=eval('('+source.slice(start+'const entryDom = await opts.page.evaluate('.length,end)+'\n})');
+ const browser=await chromium.launch({headless:true});
+ try {
+ const page=await browser.newPage();await page.route('**/*',route=>route.abort());
+ const body='<main><h1>サイト案内</h1><p>'+('サービスをご案内します。'.repeat(40))+'</p></main>';
+ await page.setContent('<html><title>案内</title><body>'+body+'</body></html>');
+ await page.evaluate(()=>{
+  const host=document.createElement('fixture-notification');const root=host.attachShadow({mode:'open'});
+  root.innerHTML='<div id="message" style="position:absolute;width:1px;height:1px;overflow:hidden" role="alert" aria-live="assertive"></div>';document.body.append(host);
+  const f=document.createElement('iframe');f.src='https://widget.invalid/sync';f.style.display='none';document.body.append(f);
+ });
+ await page.waitForLoadState('load');let d=await page.evaluate(readDom);
+ assert.equal(d.complete,true);assert.equal(d.emptyAnnouncementCount,1);assert.equal(d.nonRenderedFrameCount,1);assert.equal(d.legacyComplete,false);
+ assert.equal(h.extractContactSignalsFromHtml_(d.observationHtml,entry,200,{currentEntryScope:true}).observationComplete,true);
+ assert.equal(h.extractContactSignalsFromHtml_(d.html,entry).observationComplete,false);
+ for(const fixture of ['pseudo','background','img','slot','canvas']){
+  await page.evaluate(kind=>{
+   const host=document.querySelector('fixture-notification');
+   if(kind==='pseudo'){const style=document.createElement('style');style.id='host-audit';style.textContent='fixture-notification::before{content:"電話 03-1234-5678"}';document.head.append(style);}
+   else if(kind==='background')host.style.backgroundImage='url("data:image/svg+xml,<svg/>")';
+   else host.append(document.createElement(kind));
+  },fixture);
+  assert.equal((await page.evaluate(readDom)).complete,false,'通知host側の意味情報を除外しない: '+fixture);
+  await page.evaluate(()=>{const host=document.querySelector('fixture-notification');host.replaceChildren();host.removeAttribute('style');document.querySelector('#host-audit')?.remove();});
+ }
+ assert.equal((await page.evaluate(readDom)).complete,true,'空通知正常系を維持');
+ for(const content of ['<div role="alert" aria-live="assertive">電話 03-1234-5678</div>','<div role="alert" aria-live="assertive"><img src="data:,"/></div>','<slot></slot>','<canvas></canvas>','<div> </div>']){
+  await page.evaluate(content=>document.querySelector('fixture-notification').shadowRoot.innerHTML=content,content);
+  assert.equal((await page.evaluate(readDom)).complete,false);
+ }
+ await page.setContent('<html><title>案内</title><body>'+body+'<iframe srcdoc="本文" style="display:none"></iframe></body></html>');
+ d=await page.evaluate(readDom);assert.equal(d.nonRenderedFrameCount,0);assert.equal(h.extractContactSignalsFromHtml_(d.observationHtml,entry,200,{currentEntryScope:true}).observationComplete,false);
+ await page.setContent('<html><title>案内</title><body>'+body+'<iframe src="about:blank"></iframe></body></html>');
+ d=await page.evaluate(readDom);assert.equal(d.nonRenderedFrameCount,0);
+ await page.setContent('<html><title>本文shell</title><body><iframe style="display:none" src="about:blank"></iframe></body></html>');
+ assert.equal((await page.evaluate(readDom)).nonRenderedFrameCount,0);
+ console.log('current entry non-content DOM boundary: PASS');
+ } finally {await browser.close();}
+})().catch(error=>{console.error(error);process.exitCode=1;});

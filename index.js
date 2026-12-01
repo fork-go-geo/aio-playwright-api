@@ -13950,15 +13950,44 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
       contactObservationAudit.attempted = true;
       try {
         const entryDom = await opts.page.evaluate(() => {
-          const customShadowCount = Array.from(document.querySelectorAll('*')).filter(node => node.shadowRoot || node.tagName.includes('-')).length;
-          return { url: location.href, html: document.documentElement.outerHTML, readyState: document.readyState, customShadowCount,
+          const customNodes = Array.from(document.querySelectorAll('*')).filter(node => node.shadowRoot || node.tagName.includes('-'));
+          // 名前による例外ではなく、本文も操作要素もない読み上げ通知だけを本文外とする。
+          const emptyAnnouncement = node => {
+            const root = node.shadowRoot;
+            if (!root || node.children.length !== 0 || String(node.textContent || '').trim() || String(root.textContent || '').trim() ||
+                getComputedStyle(node).backgroundImage !== 'none' ||
+                !['::before','::after'].every(pseudo => ['none','normal','""'].includes(getComputedStyle(node,pseudo).content))) return false;
+            const children = Array.from(root.querySelectorAll('*'));
+            return children.length > 0 && children.every(child => child.tagName === 'DIV' && !child.shadowRoot &&
+              Array.from(child.attributes).every(attr => ['role','aria-live','aria-atomic','id','style'].includes(attr.name)) &&
+              getComputedStyle(child).backgroundImage === 'none' &&
+              ['::before','::after'].every(pseudo => ['none','normal','""'].includes(getComputedStyle(child,pseudo).content))) &&
+              children.some(child => ['alert','status'].includes(child.getAttribute('role')) && ['assertive','polite'].includes(child.getAttribute('aria-live')));
+          };
+          const emptyAnnouncementCount = customNodes.filter(emptyAnnouncement).length;
+          const copy = document.documentElement.cloneNode(true);
+          const frames = Array.from(document.querySelectorAll('iframe'));
+          const copies = Array.from(copy.querySelectorAll('iframe'));
+          let nonRenderedFrameCount = 0;
+          frames.forEach((frame, index) => {
+            const rect = frame.getBoundingClientRect();
+            // 表示本文のない通常ページ内widgetのみ。srcdocと本文shellは対象外。
+            if (document.querySelector('main,[role="main"]') && String(document.body && document.body.innerText || '').trim().length >= 300 &&
+                !frame.hasAttribute('srcdoc') && getComputedStyle(frame).display === 'none' && rect.width === 0 && rect.height === 0 && copies[index]) {
+              copies[index].remove(); nonRenderedFrameCount++;
+            }
+          });
+          const customShadowCount = customNodes.length;
+          return { url: location.href, html: document.documentElement.outerHTML, observationHtml: copy.outerHTML, readyState: document.readyState,
+            customShadowCount, emptyAnnouncementCount, nonRenderedFrameCount,
             legacyFramesComplete: !Array.from(document.querySelectorAll('iframe,frame,frameset')).some(node => !node.closest('noscript')),
-            complete: document.readyState === 'complete' && customShadowCount === 0 };
+            legacyComplete: document.readyState === 'complete' && customShadowCount === 0,
+            complete: document.readyState === 'complete' && customShadowCount === emptyAnnouncementCount };
         });
-        const scanned = extractContactSignalsFromHtml_(entryDom.html, entryDom.url, 200, { currentEntryScope: true });
+        const scanned = extractContactSignalsFromHtml_(entryDom.observationHtml, entryDom.url, 200, { currentEntryScope: true });
         const legacyScan = extractContactSignalsFromHtml_(entryDom.html, entryDom.url);
-        entryPhoneObservation = { legacyComplete: entryDom.complete && entryDom.legacyFramesComplete && legacyScan.observationComplete, sourceRunId: opts.sourceRunId, url: entryDom.url, scope: scanned.scope, addressAbsent: scanned.addressAbsent, hasPhone: scanned.hasPhone, complete: entryDom.complete && scanned.observationComplete && (!lightBudget || getLightBudgetRemainingMs_(lightBudget, LIGHT_CORE_RESERVE_MS) > 0) };
-        Object.assign(contactObservationAudit, { readyState: entryDom.readyState, customShadowCount: entryDom.customShadowCount,
+        entryPhoneObservation = { legacyComplete: entryDom.legacyComplete && entryDom.legacyFramesComplete && legacyScan.observationComplete, sourceRunId: opts.sourceRunId, url: entryDom.url, scope: scanned.scope, addressAbsent: scanned.addressAbsent, hasPhone: scanned.hasPhone, complete: entryDom.complete && scanned.observationComplete && (!lightBudget || getLightBudgetRemainingMs_(lightBudget, LIGHT_CORE_RESERVE_MS) > 0) };
+        Object.assign(contactObservationAudit, { readyState: entryDom.readyState, customShadowCount: entryDom.customShadowCount, emptyAnnouncementCount: entryDom.emptyAnnouncementCount, nonRenderedFrameCount: entryDom.nonRenderedFrameCount,
           entryMatches: discoverSubpageCandidateKey(entryDom.url) === discoverSubpageCandidateKey(opts.entryKey || normalized.topUrl),
           unclassifiedFrameCount: scanned.unclassifiedFrameCount, scanComplete: scanned.observationComplete === true,
           addressAbsent: scanned.addressAbsent === true, phoneAbsent: scanned.hasPhone === false, entryComplete: entryPhoneObservation.complete === true });
