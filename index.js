@@ -11834,7 +11834,7 @@ function isCorroboratedCorporateSameOriginCompanyProfileRelationV1_(candidate, o
     // The destination path is only a routing hint. A human-facing link must
     // itself state a company-profile context; otherwise any /company/* URL
     // would become relation evidence through an unrelated nav/footer label.
-    isOrganizationInformationContext_('', String(witness.label || '')) &&
+    (isOrganizationInformationContext_('', String(witness.label || '')) || isExplicitCompanyProfileLabelV1_(witness.label || '')) &&
     !/(?:加盟店|フランチャイズ|franchise|代理店|agency|dealer|\bfc|ＦＣ)/i.test(String(witness.label || ''));
   const navWitness = witnesses.some(witness => isCompanyWitness(witness) && witness.source === 'nav' &&
     witness.navigationScope === true && witness.footerScope !== true);
@@ -11925,7 +11925,7 @@ function buildObservedCompanyProfileHubDetailRelationEvidenceV1_(hubCandidate, h
       !isOrganizationInformationContext_(String(detailLink.url || ''), String(detailLink.label || ''))) return null;
   const witnesses = Array.isArray(hubCandidate.operatorIdentityNavigationWitnesses) ? hubCandidate.operatorIdentityNavigationWitnesses : [];
   const isCompanyWitness = witness => witness &&
-    isOrganizationInformationContext_('', String(witness.label || '')) &&
+    (isOrganizationInformationContext_('', String(witness.label || '')) || isExplicitCompanyProfileLabelV1_(witness.label || '')) &&
     !/(?:加盟店|フランチャイズ|franchise|代理店|agency|dealer|\bfc|ＦＣ)/i.test(String(witness.label || ''));
   const navWitness = witnesses.some(witness => isCompanyWitness(witness) && witness.source === 'nav' && witness.navigationScope === true && witness.footerScope !== true);
   const footerWitness = witnesses.some(witness => isCompanyWitness(witness) && witness.source === 'footer' && witness.footerScope === true && witness.navigationScope !== true);
@@ -16872,7 +16872,7 @@ function isCoverageObservationV2CompletePage_(page) {
 function selectCoverageObservationV2Candidates_(origin, links, kind, maxCount) {
   const target = String(kind || '');
   const include = target === 'faq'
-    ? /(?:faq|q\s*&\s*a|qanda|よくある質問|質問|サポート|support|help)/i
+    ? /(?:faq|q\s*&\s*a|q＆a|qanda|よくある質問|質問|ヘルプ|サポート|support|help)/i
     : target === 'service'
       ? /(?:service|services|product|products|solution|solutions|feature|features|pricing|料金|サービス|製品|商品|機能|ソリューション)/i
       : target === 'breadcrumb'
@@ -16942,7 +16942,7 @@ function detectFaqContentV2_(input) {
   return (faqHeading || faqContainer) && (pairCount >= 1 || questionCount >= 2);
 }
 
-function buildFaqObservationV2_(entry, candidates, discoveryComplete) {
+function buildFaqObservationV2_(entry, candidates, discoveryComplete, opts = {}) {
   const candidateRows = Array.isArray(candidates) ? candidates : [];
   const entryComplete = isCoverageObservationV2CompletePage_(entry);
   const candidateComplete = candidateRows.every(isCoverageObservationV2CompletePage_);
@@ -16955,16 +16955,36 @@ function buildFaqObservationV2_(entry, candidates, discoveryComplete) {
   const discoveryConsistent = !(entry && entry.faqLinkObserved === true && candidateRows.length === 0);
   const complete = entryComplete && discoveryComplete === true && candidateComplete && discoveryConsistent;
   const value = anyContent ? true : (complete ? false : null);
+  // 他候補の失敗とは分け、同一呼出しで観測完了した肯定根拠を1件保持する。
+  // run照合は既存の応答・観測レコードで行い、不存在は従来どおり全範囲の完了を要する。
+  const entryUrl = normalizeCoverageObservationV2Url_(opts.entryUrl, opts.entryUrl);
+  const candidateUrls = (Array.isArray(opts.candidateUrls) ? opts.candidateUrls : [])
+    .filter(url => typeof url === 'string' && url.trim())
+    .map(url => normalizeCoverageObservationV2Url_(entryUrl, url)).filter(Boolean);
+  const positivePage = [{ source:'entry', row:entry, requestedUrl:entryUrl }]
+    .concat(candidateRows.map(row => ({ source:'candidate', row, requestedUrl:row && row.requestedUrl })))
+    .find(item => {
+      const url = normalizeCoverageObservationV2Url_(entryUrl, item.row && item.row.url);
+      const requestedUrl = normalizeCoverageObservationV2Url_(entryUrl, item.requestedUrl);
+      return entryUrl && url && item.row && String(item.row.url || '').trim() && String(item.requestedUrl || '').trim() &&
+        isCoverageObservationV2CompletePage_(item.row) && item.row.faqContent === true &&
+        (item.source === 'entry' ? url === entryUrl : candidateUrls.includes(requestedUrl));
+    });
+  const positiveEvidence = positivePage ? {
+    source:positivePage.source, entryUrl, url:normalizeCoverageObservationV2Url_(entryUrl, positivePage.row.url),
+    requestedUrl:normalizeCoverageObservationV2Url_(entryUrl, positivePage.requestedUrl),
+    checked:true, completeness:'complete', limited:false, faqContent:true
+  } : null;
   return Object.assign(coverageObservationV2Common_({
     checked: !!(entry && entry.checked),
     completeness: complete ? 'complete' : ((entry && entry.checked) ? 'partial' : 'unavailable'),
     limited: !complete,
     scope: 'entry_and_discovered_faq_candidates'
   }), {
-    value,
+    value, positiveEvidence,
     entry: { checked: !!(entry && entry.checked), value: entryComplete ? !!entry.faqContent : null,
       completeness: entryComplete ? 'complete' : ((entry && entry.checked) ? 'partial' : 'unavailable'), limited: !entryComplete },
-    candidates: { discoveryComplete: discoveryComplete === true && discoveryConsistent, discoveredCount: candidateRows.length,
+    candidates: { discoveryComplete: discoveryComplete === true && discoveryConsistent, discoveredCount: candidateRows.length, urls:candidateUrls,
       attemptedCount: candidateRows.filter(row => row && row.attempted === true).length,
       completedCount: candidateRows.filter(isCoverageObservationV2CompletePage_).length,
       foundFaqContentCount: candidateRows.filter(row => row && row.faqContent === true).length,
@@ -17141,7 +17161,7 @@ async function readCoverageObservationV2Page_(page) {
       };
       collectAnchors(document);
       const all = anchorNodes.map(a => ({ href: a.href, text: clean(a.textContent), aria: clean(a.getAttribute('aria-label')), title: clean(a.getAttribute('title')), region: a.closest('nav, footer, main, [role="navigation"], [role="main"]')?.tagName || '' }));
-      const faqLinkRe=/(?:faq|q\s*&\s*a|qanda|よくある質問|よくあるご質問|質問|サポート|support|help)/i;
+      const faqLinkRe=/(?:faq|q\s*&\s*a|q＆a|qanda|よくある質問|よくあるご質問|質問|ヘルプ|サポート|support|help)/i;
       const faqLinks=all.filter(a=>faqLinkRe.test(`${a.text} ${a.aria} ${a.title} ${a.href}`));
       const serviceLinkRe=/(?:service|services|product|products|solution|solutions|feature|features|pricing|料金|サービス|製品|商品|機能|ソリューション)/i;
       const serviceLinkExcludeRe=/(?:faq|よくある質問|会社概要|company|about|採用|career|privacy|terms|legal|contact|お問い合わせ|login|search|blog|news|article)/i;
@@ -17266,9 +17286,8 @@ async function collectCoverageObservationsV2_(geoSignalsV1, page, pageUrl, conte
   // 同一呼出で確認済みの肯定根拠を先に使い、重複取得による取りこぼしを避ける。
   // 静的HTMLのfalseだけではDOM観測を省略せず、従来の不完全判定を維持する。
   const positiveBreadcrumbRows = reusableBreadcrumbRows.filter(row => row.breadcrumbUi === true);
-  const positiveBreadcrumbUrls = positiveBreadcrumbRows.length ? selectCoverageObservationV2Candidates_(breadcrumbBaseUrl,
-    positiveBreadcrumbRows.map(row => ({ href:row.url })), 'breadcrumb', COVERAGE_OBSERVATION_V2_MAX_BREADCRUMB_CANDIDATES_) : [];
-  const preferredBreadcrumbRows = positiveBreadcrumbRows.filter(row => positiveBreadcrumbUrls.includes(row.url));
+  // 対象entry配下・観測済みbooleanを照合済みのため、URL文言で肯定根拠を捨てない。
+  const preferredBreadcrumbRows = positiveBreadcrumbRows.slice(0, COVERAGE_OBSERVATION_V2_MAX_BREADCRUMB_CANDIDATES_);
   const breadcrumbUrls = discoveryComplete && !preferredBreadcrumbRows.length ? selectCoverageObservationV2Candidates_(breadcrumbBaseUrl, entry.links, 'breadcrumb', COVERAGE_OBSERVATION_V2_MAX_BREADCRUMB_CANDIDATES_) : [];
   const htmlSitemapDiscoveryComplete = isHtmlSitemapCandidateDiscoveryCompleteV1_(entry) && !!origin;
   const sitemapUrls = htmlSitemapDiscoveryComplete ? selectCoverageObservationV2Candidates_(origin, entry.sitemapLinks || entry.links, 'sitemap', COVERAGE_OBSERVATION_V2_MAX_SITEMAP_CANDIDATES_) : [];
@@ -17291,7 +17310,7 @@ async function collectCoverageObservationsV2_(geoSignalsV1, page, pageUrl, conte
     await Promise.all(Array.from({ length: Math.min(2, urls.length) }, () => worker()));
   }
   const rowsFor = urls => canOpen ? urls.map(url => candidateFacts.get(url)) : [];
-  const faqRows = rowsFor(faqUrls);
+  const faqRows = rowsFor(faqUrls).map((row, index) => Object.assign({}, row, { requestedUrl:faqUrls[index] }));
   const serviceSeen = new Set([serviceEntryUrl]);
   const serviceRows = rowsFor(serviceUrls).filter(row => {
     const url = row && row.url ? normalizeCoverageObservationV2Url_(origin, row.url) : null;
@@ -17309,7 +17328,7 @@ async function collectCoverageObservationsV2_(geoSignalsV1, page, pageUrl, conte
   const breadcrumbRows = usingReusableBreadcrumbRows ? reusedBreadcrumbRows : directBreadcrumbRows;
   const candidateComplete = discoveryComplete && canOpen;
   const observations = {
-    faqObservationV2: buildFaqObservationV2_(entry, faqRows, candidateComplete),
+    faqObservationV2: buildFaqObservationV2_(entry, faqRows, candidateComplete, { entryUrl:entry.url || pageUrl, candidateUrls:faqUrls }),
     serviceContentObservationV2: buildServiceContentObservationV2_(entry, serviceRows, candidateComplete),
     breadcrumbObservationV2: buildBreadcrumbObservationV2_(entry, breadcrumbRows,
       usingReusableBreadcrumbRows ? true : candidateComplete,
