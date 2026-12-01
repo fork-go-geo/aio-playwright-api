@@ -117,6 +117,16 @@ if(process.env.CONTACT_DOM_BROWSER === '1') (async()=>{
   await page.evaluate(()=>{const host=document.querySelector('fixture-notification');host.replaceChildren();host.removeAttribute('style');document.querySelector('#host-audit')?.remove();});
  }
  assert.equal((await page.evaluate(readDom)).complete,true,'空通知正常系を維持');
+ for(const state of ['interactive','complete','loading']) {
+  await page.evaluate(state=>Object.defineProperty(document,'readyState',{configurable:true,get:()=>state}),state);
+  const fact=await page.evaluate(readDom);
+  const scan=h.extractContactSignalsFromHtml_(fact.observationHtml,entry,200,{currentEntryScope:true});
+  assert.equal(h.isCoverageObservationV2StableDocumentState_(fact.readyState) && fact.complete && scan.observationComplete,state!=='loading');
+  assert.equal(fact.legacyComplete,false,'通知hostのある旧scopeは緩和しない');
+ }
+ await page.evaluate(()=>delete document.readyState);
+ assert.match(source,/complete: isCoverageObservationV2StableDocumentState_\(entryDom.readyState\) && entryDom.complete && scanned.observationComplete/);
+
  for(const content of ['<div role="alert" aria-live="assertive">電話 03-1234-5678</div>','<div role="alert" aria-live="assertive"><img src="data:,"/></div>','<slot></slot>','<canvas></canvas>','<div> </div>']){
   await page.evaluate(content=>document.querySelector('fixture-notification').shadowRoot.innerHTML=content,content);
   assert.equal((await page.evaluate(readDom)).complete,false);

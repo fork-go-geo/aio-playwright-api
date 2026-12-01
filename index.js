@@ -13982,11 +13982,11 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
             customShadowCount, emptyAnnouncementCount, nonRenderedFrameCount,
             legacyFramesComplete: !Array.from(document.querySelectorAll('iframe,frame,frameset')).some(node => !node.closest('noscript')),
             legacyComplete: document.readyState === 'complete' && customShadowCount === 0,
-            complete: document.readyState === 'complete' && customShadowCount === emptyAnnouncementCount };
+            complete: customShadowCount === emptyAnnouncementCount };
         });
         const scanned = extractContactSignalsFromHtml_(entryDom.observationHtml, entryDom.url, 200, { currentEntryScope: true });
         const legacyScan = extractContactSignalsFromHtml_(entryDom.html, entryDom.url);
-        entryPhoneObservation = { legacyComplete: entryDom.legacyComplete && entryDom.legacyFramesComplete && legacyScan.observationComplete, sourceRunId: opts.sourceRunId, url: entryDom.url, scope: scanned.scope, addressAbsent: scanned.addressAbsent, hasPhone: scanned.hasPhone, complete: entryDom.complete && scanned.observationComplete && (!lightBudget || getLightBudgetRemainingMs_(lightBudget, LIGHT_CORE_RESERVE_MS) > 0) };
+        entryPhoneObservation = { legacyComplete: entryDom.legacyComplete && entryDom.legacyFramesComplete && legacyScan.observationComplete, sourceRunId: opts.sourceRunId, url: entryDom.url, scope: scanned.scope, addressAbsent: scanned.addressAbsent, hasPhone: scanned.hasPhone, complete: isCoverageObservationV2StableDocumentState_(entryDom.readyState) && entryDom.complete && scanned.observationComplete && (!lightBudget || getLightBudgetRemainingMs_(lightBudget, LIGHT_CORE_RESERVE_MS) > 0) };
         Object.assign(contactObservationAudit, { readyState: entryDom.readyState, customShadowCount: entryDom.customShadowCount, emptyAnnouncementCount: entryDom.emptyAnnouncementCount, nonRenderedFrameCount: entryDom.nonRenderedFrameCount,
           entryMatches: discoverSubpageCandidateKey(entryDom.url) === discoverSubpageCandidateKey(opts.entryKey || normalized.topUrl),
           unclassifiedFrameCount: scanned.unclassifiedFrameCount, scanComplete: scanned.observationComplete === true,
