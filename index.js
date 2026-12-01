@@ -3430,7 +3430,7 @@ function evaluateBoundedOperatorIdentityProbeCandidate_(candidate) {
     let eligible = false;
     try {
       const target = new URL(candidate.url), entry = new URL(candidate.operatorProfileEntryUrl);
-      eligible = candidate.source === 'footer' && entry.origin === candidate.operatorRelationSourceOrigin &&
+      eligible = (candidate.source === 'footer' || (candidate.source === 'header' && !!normalizeSubpageJsonLdText(candidate.profileCompanyName))) && entry.origin === candidate.operatorRelationSourceOrigin &&
         target.protocol === 'https:' && entry.protocol === 'https:' && target.origin !== entry.origin && target.pathname === '/' &&
         !target.username && !target.password && !target.search && !target.hash && !isBlockedSubpageJsonLdHost(target.hostname);
     } catch (_) {}
@@ -7171,10 +7171,10 @@ function collectOfficialExternalOperatorProfileCandidates_(links, origin) {
   // A unique footer brand logo is only a bounded profile-discovery hint.
   // It never establishes an operating-company relation or a positive identity.
   if (!out.length) {
-    const logos = (links && links.footerLinks || []).filter(link => {
+    const logos = (links && links.footerLinks || []).concat((links && links.navLinks || []).filter(link => link.headerBrandCompanyName)).filter(link => {
       try {
         const target = new URL(link.href), entry = new URL(link.sourceEntryUrl);
-        return link.footerBrandLogo === true && normalizeSubpageJsonLdText(link.text) && entry.origin === sourceOrigin &&
+        return (link.footerBrandLogo === true || !!link.headerBrandCompanyName) && normalizeSubpageJsonLdText(link.text) && entry.origin === sourceOrigin &&
           entry.protocol === 'https:' && target.protocol === 'https:' && target.origin !== entry.origin &&
           target.pathname === '/' && !target.search && !target.hash && !target.username && !target.password &&
           !isBlockedSubpageJsonLdHost(target.hostname);
@@ -7183,7 +7183,9 @@ function collectOfficialExternalOperatorProfileCandidates_(links, origin) {
     const unique = Array.from(new Map(logos.map(link => [link.href, link])).values());
     if (unique.length === 1) {
       const link = unique[0];
-      out.push({url:link.href,label:normalizeSubpageJsonLdText(link.text).slice(0,120),source:'footer',sources:['footer'],score:0,
+      const source = link.headerBrandCompanyName ? 'header' : 'footer';
+      out.push({url:link.href,label:normalizeSubpageJsonLdText(link.text).slice(0,120),source,sources:[source],score:0,
+        profileCompanyName:link.headerBrandCompanyName || null,
         unconfirmedFooterProfileCandidate:true,operatorProfileEntryUrl:link.sourceEntryUrl,operatorRelationSourceOrigin:sourceOrigin});
     }
   }
@@ -7850,12 +7852,29 @@ async function collectDiscoverLinksFromPage(page) {
       }
       return '';
     };
+    // Header logos are discovery hints only when the same rendered entry
+    // independently names one company in its footer logo. Never use sponsors
+    // in main content or combine two distinct footer companies.
+    const visibleLogo = el => el && !el.closest('[hidden],[aria-hidden="true"]') &&
+      el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+    const nameCore = value => clean(value).replace(/^(?:株式会社|有限会社|合同会社)|(?:株式会社|有限会社|合同会社)$/g, '').trim();
+    const footerNames = [...new Set(queryAllDeep('footer img[alt],[role="contentinfo"] img[alt]', {maxNodes:40})
+      .filter(img => visibleLogo(img) && /logo/i.test([img.className,img.parentElement && img.parentElement.className,img.getAttribute('src')].join(' ')))
+      .map(img => clean(img.alt)).filter(name => name && name.length <= 120))];
+    const headerCompanyName = a => {
+      const img=a.querySelector('img[alt]:not([aria-hidden="true"])');
+      if (!a.closest('header,[role="banner"]') || !visibleLogo(a) || !visibleLogo(img) || footerNames.length !== 1 ||
+          !/logo/i.test([a.className,a.parentElement && a.parentElement.className,img.getAttribute('src')].join(' '))) return null;
+      const name=nameCore(img.alt);
+      return name.length >= 3 && name === nameCore(footerNames[0]) ? footerNames[0] : null;
+    };
     const linkFrom = (a) => ({
       href: absUrl(a.getAttribute && a.getAttribute('href') || ''),
       text: clean(a.innerText || a.textContent || '') || clean(Array.from(a.querySelectorAll('img[alt]:not([aria-hidden="true"])')).map(img=>img.alt).join(' ')),
       ariaLabel: clean(a.getAttribute && a.getAttribute('aria-label') || ''),
       title: clean(a.getAttribute && a.getAttribute('title') || ''),
       groupHeading: groupHeadingFor(a),
+      headerBrandCompanyName: headerCompanyName(a),
       footerBrandLogo: !!a.closest('footer,[role="contentinfo"]') && !!a.querySelector('img[alt]') && /logo/i.test([a.className, a.parentElement && a.parentElement.className, a.querySelector('img') && a.querySelector('img').className].join(' ')) && a.getClientRects().length > 0,
       sourceEntryUrl: location.href,
       // A footer may contain its own <nav>. Preserve both landmark facts so
@@ -13735,8 +13754,10 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
       try {
         const candidate = selectedOperatorIdentityCandidate;
         if (normalizeDiscoverTopUrl(candidate.operatorProfileEntryUrl).topUrl === normalized.topUrl &&
-            new URL(operatorIdentityInfo.sourceUrl).origin === new URL(candidate.url).origin) {
-          operatorIdentityInfo.provenance = {source:'bounded_footer_brand_profile_probe',scope:'company_profile_page',
+            new URL(operatorIdentityInfo.sourceUrl).origin === new URL(candidate.url).origin &&
+            (candidate.source !== 'header' || (candidate.profileCompanyName && !operatorIdentityFieldsConflict_({companyName:candidate.profileCompanyName},operatorIdentityInfo)))) {
+          operatorIdentityInfo.provenance = {source:candidate.source === 'header' ? 'bounded_header_brand_profile_probe' : 'bounded_footer_brand_profile_probe',scope:'company_profile_page',
+            profileCompanyName:candidate.profileCompanyName || null,
             candidateSourceUrl:operatorIdentityInfo.sourceUrl,landingSourceUrl:candidate.url,sourceEntryUrl:normalized.topUrl,
             sourceRunId:opts.sourceRunId,relation:'unconfirmed'};
         }
