@@ -13755,7 +13755,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
         const candidate = selectedOperatorIdentityCandidate;
         if (normalizeDiscoverTopUrl(candidate.operatorProfileEntryUrl).topUrl === normalized.topUrl &&
             new URL(operatorIdentityInfo.sourceUrl).origin === new URL(candidate.url).origin &&
-            (candidate.source !== 'header' || (candidate.profileCompanyName && !operatorIdentityFieldsConflict_({companyName:candidate.profileCompanyName},operatorIdentityInfo)))) {
+            (candidate.source !== 'header' || (candidate.profileCompanyName && !operatorIdentityFieldsConflict_({companyName:String(candidate.profileCompanyName).normalize('NFKC')},{companyName:String(operatorIdentityInfo.companyName || '').normalize('NFKC')})))) {
           operatorIdentityInfo.provenance = {source:candidate.source === 'header' ? 'bounded_header_brand_profile_probe' : 'bounded_footer_brand_profile_probe',scope:'company_profile_page',
             profileCompanyName:candidate.profileCompanyName || null,
             candidateSourceUrl:operatorIdentityInfo.sourceUrl,landingSourceUrl:candidate.url,sourceEntryUrl:normalized.topUrl,
