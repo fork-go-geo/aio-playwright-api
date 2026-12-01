@@ -32,3 +32,43 @@ if(process.env.PHONE_EVIDENCE_ROOT){
  assert.equal(formal.telephoneObservationV1.complete,true);assert.equal(formal.telephoneObservationV1.hasPhone,false);
 }
 console.log('company phone bounded observation: PASS');
+
+// 会社関係の有無と独立した、現entry本文・構造化情報の完了範囲。
+const entryScope=JSON.parse(JSON.stringify(scope));
+entryScope.profile=null;
+entryScope.observationScope='current_html_plus_structured_organization_signals';
+Object.assign(entryScope.entry,{scope:entryScope.observationScope,addressAbsent:true});
+entryScope.structuredIdentity={sourceRunId:run,entryKey:entry};
+entryScope.structuredAddressAbsent=true;entryScope.positiveAddress=false;
+const scoped=h.pickBestContactSignals_([],entryScope);
+assert.equal(scoped.hasPhone,false);assert.equal(scoped.hasAddress,false);assert.equal(scoped.scope,entryScope.observationScope);
+for(const change of [s=>s.structuredIdentity.sourceRunId='old',s=>s.structuredIdentity.entryKey=origin+'/other/',s=>s.navigation.sourceRunId='old',s=>s.entry.complete=false,s=>s.entry.sourceRunId='old',s=>s.entry.url=origin+'/other/',s=>s.entry.scope='other',s=>s.entry.addressAbsent=false,s=>s.positiveAddress=true,s=>s.positivePhone=true,s=>s.structuredAddressAbsent=false,s=>s.structuredPhoneAbsent=false,s=>s.navigation.kinds.contact.matchedCount=1,s=>s.destination.evidence.probeAuditV1.sourceRunId='old',s=>s.destination.evidence.probeAuditV1.attempts[0].status=500,s=>s.destination.evidence.probeAuditV1.attempts[0].errorStage='timeout',s=>s.destination.evidence.probeAuditV1.attempts[0].finalUrl.path='/other']){
+ const s=JSON.parse(JSON.stringify(entryScope));change(s);assert.equal(h.pickBestContactSignals_([],s),null);
+}
+const legacyVideo=JSON.parse(JSON.stringify(scope));
+Object.assign(legacyVideo.entry,{scope:entryScope.observationScope,addressAbsent:false,legacyComplete:false});
+assert.equal(h.pickBestContactSignals_([],legacyVideo),null,'動画除外後の完了状態を旧会社profile分岐へ流用しない');
+legacyVideo.entry.legacyComplete=true;
+assert.equal(h.pickBestContactSignals_([],legacyVideo).hasPhone,false,'旧HTML完了時だけ既存profile負観測を維持');
+const slashed=JSON.parse(JSON.stringify(entryScope));slashed.destination.evidence.probeAuditV1.attempts.forEach(x=>x.finalUrl.path=x.finalUrl.path.replace(/\/$/,''));
+assert.equal(h.pickBestContactSignals_([],slashed).hasPhone,false,'同一entry正規化を404の末尾slashにも再利用');
+const entryScan=body=>h.extractContactSignalsFromHtml_(html.replace('</body>',body+'</body>'),entry,200,{currentEntryScope:true});
+assert.equal(entryScan('<iframe src="https://www.youtube.com/embed/abc123"></iframe>').observationComplete,true);
+assert.equal(entryScan('<iframe src="https://player.vimeo.com/video/123"></iframe>').observationComplete,true);
+for(const embed of ['<iframe src="/content"></iframe>','<iframe src="https://www.youtube.com.evil.invalid/embed/abc"></iframe>','<iframe src="https://www.youtube.com/embed/abc" srcdoc="住所"></iframe>','<iframe src="https://www.youtube.com/contact"></iframe>','<template shadowrootmode="open"><p>内容</p></template>'])assert.equal(entryScan(embed).observationComplete,false);
+assert.equal(entryScan('<p>東京都新宿区西新宿1-1</p>').addressAbsent,false);
+assert.equal(entryScan('<p>所在地はこちらをご確認ください</p>').addressAbsent,false);
+assert.equal(entryScan('<p>ＡＤＤＲＥＳＳ: 100 Example Street</p>').addressAbsent,false);
+assert.equal(entryScan('<svg><text>東京都新宿区西新宿1-1</text></svg>').addressAbsent,false);
+assert.equal(entryScan('<svg><text>ＴＥＬ 03-1234-5678</text></svg>').observationComplete,false);
+assert.equal(entryScan('<p>ＰＨＯＮＥ: +1234567890</p>').observationComplete,false);
+assert.equal(entryScan('<a href="tel:03-1234-5678">お問い合わせ</a>').hasPhone,true);
+assert.equal(h.pickBestContactSignals_([{contactSignals:{hasPhone:true,telephone:'03-1234-5678'}}],entryScope).hasPhone,true);
+if(process.env.SOMPO_ENTRY_HTML){
+ const fs=require('node:fs'),source=fs.readFileSync(process.env.SOMPO_ENTRY_HTML,'utf8');
+ assert.equal(h.extractContactSignalsFromHtml_(source,'https://sports.sompo-hd.com/').observationComplete,false,'既存profile側のiframe条件は維持');
+ const scan=h.extractContactSignalsFromHtml_(source,'https://sports.sompo-hd.com/',200,{currentEntryScope:true});
+ assert.equal(scan.observationComplete,true);assert.equal(scan.hasPhone,false);assert.equal(scan.addressAbsent,true);
+}
+if(process.env.CONTACT_SCOPE_OUTPUT) require('node:fs').writeFileSync(process.env.CONTACT_SCOPE_OUTPUT,JSON.stringify({evidenceType:'offline_fixture_current_entry_scope',sourceRunId:run,entryUrl:entry,geoSignalsV1:{trustSignals:{hasPhone:scoped.hasPhone,hasTelephone:false,telephone:null,telephoneObserved:true,telephoneSource:scoped.source,hasAddress:scoped.hasAddress,addressObserved:true,addressSource:scoped.source,contactSignals:scoped}}},null,2));
+console.log('current entry contact observation: PASS');
