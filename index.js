@@ -4058,6 +4058,68 @@ function extractLegalOperatorInfoFromHtml_(html, sourceUrl, meta = {}) {
     if (sourceType === 'legal' && !isLegalOperatorCandidatePath_(sourceUrl) && !isLegalOperatorCandidateText_(pageHay)) return empty;
     if (sourceType === 'company_profile' && !(meta && meta.highConfidenceCompanyProfile === true)) return empty;
 
+    // An entry introduction can explicitly identify its own operator without
+    // a company-profile table. Keep that declaration in the existing extractor,
+    // with its DOM subject and current navigation identity, never a name scan.
+    if (meta.entryOperatorContextV1) {
+      const context = meta.entryOperatorContextV1;
+      const entry = normalizeDiscoverTopUrl(context.entryKey);
+      const observed = normalizeDiscoverTopUrl(sourceUrl);
+      const document = normalizeDiscoverTopUrl(context.documentUrl);
+      if (context.navigationCompleted !== true || context.visibleIntroductionObserved !== true || !entry.ok || !observed.ok || !document.ok ||
+          entry.topUrl !== observed.topUrl || document.topUrl !== entry.topUrl ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(context.sourceRunId || ''))) return empty;
+      const main = $('main,[role="main"]').first();
+      const headings = main.find('h1').filter((_, el) => !$(el).closest('nav,footer,aside,blockquote,[hidden],[aria-hidden="true"]').length);
+      if (headings.length !== 1) return empty;
+      const heading = headings.first();
+      const headingText = normalizeSubpageJsonLdText(heading.text() || heading.find('img[alt]').first().attr('alt'));
+      const scope = heading.parent();
+      if (scope.is('body,main,[role="main"]') || scope.find('h1,h2,h3').length !== 1 ||
+          scope.closest('nav,footer,aside,blockquote,[hidden],[aria-hidden="true"]').length) return empty;
+      const nonBody = 'nav,header,footer,aside,blockquote,[role="navigation"],[role="banner"],[role="contentinfo"],[hidden],[aria-hidden="true"]';
+      const paragraphs = scope.children('p').filter((_, el) => !$(el).closest(nonBody).length && !$(el).find(nonBody).length);
+      const names = new Map();
+      let subject = '', statement = '';
+      let rebound = false, ambiguous = false;
+      paragraphs.each((_, el) => {
+        const text = normalizeSubpageJsonLdText($(el).text());
+        const intro = text.match(/^([^。！？、,（(]{3,120})(?:[（(][^。！？）)]{1,100}[）)])?は[、,]/);
+        if (intro) {
+          const candidate = normalizeSubpageJsonLdText(intro[1]);
+          if (subject && subject !== candidate) rebound = true;
+          subject = !rebound && title.includes(candidate) && headingText.includes(candidate) ? candidate : '';
+        }
+        if (!subject || !text || /[「」『』]|委託|受託|スポンサー|掲載例|運用例/.test(text)) return;
+        // The role paragraph must either name the same subject or continue
+        // its introduction; a separate named site's statement cannot borrow it.
+        if (rebound) return;
+        const roleText = intro ? text.slice(intro[0].length) : text;
+        // Only a declarative role clause (optionally after a construction
+        // clause) belongs to this introduction. Other named topics/objects
+        // in the sentence cannot borrow the preceding entry subject.
+        for (const sentence of roleText.split('。')) {
+          const match = sentence.match(/^(?:[^、,。はをが]{2,100}として[、,])?(?:[^、,。はを]{2,120}が構築し[、,])?([^、,。！？はをが]{2,160})が(?:運営|運用)しています$/);
+          if (!match) continue;
+          const name = normalizeSubpageJsonLdText(match[1]).replace(/[（(][^（）()]{1,80}[）)]$/, '').trim();
+          if (!name || name.length > 120 || /(?:は|を|が|による|として|について|こちら|当社|弊社|私たち|お客様|と|及び|および|並びに|ならびに|＆|&|\band\b)/i.test(name)) { ambiguous = true; continue; }
+          names.set(name, text);
+        }
+      });
+      if (!names.size && !ambiguous) return empty;
+      const conflict = ambiguous || names.size !== 1;
+      const companyName = conflict ? '' : Array.from(names.keys())[0];
+      statement = conflict ? '' : names.get(companyName);
+      return Object.assign({}, empty, { observed:true, observationComplete:true, sourceUrl:entry.topUrl, companyName, operatorName:companyName,
+        hasCompanyName:!!companyName, hasOperatorName:!!companyName, conflict,
+        extractionMethod:'entry_introduction_operator_statement', evidenceLabels:['主紹介本文の運用主体'],
+        identityEvidenceV1:{version:'operator_identity_relation_evidence_v1',kind:'explicit_same_origin_company_profile_relation',
+          explicit:!conflict,currentRun:true,relationLabel:'対象サイト本文の運営・運用主体',
+          relationSource:'explicit_entry_introduction_operator_statement',relationSourceOrigin:entry.origin,
+          candidateSourceUrl:entry.topUrl,entryKey:entry.topUrl,sourceRunId:context.sourceRunId,
+          subject,statement:statement.slice(0,500)} });
+    }
+
     const canonicalLabel = (value, kind = '') => {
       const text = normalizeSubpageJsonLdText(value);
       // Table headers frequently use full-width spaces for visual alignment
@@ -13640,6 +13702,28 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
     } else {
       operatorIdentityCandidateNoCandidateReason = 'existing_operator_identity_record';
     }
+    // Reuse this run's already-read entry HTML; no new page or fetch budget.
+    const declaration = geoSignalsV1.entryOperatorDeclarationV1;
+    const declarationEvidence = declaration && declaration.identityEvidenceV1;
+    if (declaration && declaration.observed === true && declaration.observationComplete === true && declarationEvidence &&
+        declarationEvidence.sourceRunId === opts.sourceRunId && declarationEvidence.entryKey === normalized.topUrl &&
+        normalizeDiscoverTopUrl(opts.entryKey).topUrl === normalized.topUrl && declaration.sourceUrl === normalized.topUrl) {
+      const declaredIdentity = normalizeOperatorIdentityInfo_(declaration, 'company_profile', {relationEvidence:declarationEvidence});
+      if (declaration.conflict === true || (declaredIdentity &&
+          [operatorIdentityInfo,legalOperatorInfo].some(info => info &&
+            (info.conflict === true || operatorIdentityFieldsConflict_(info, declaredIdentity))))) {
+        operatorIdentityInfo = Object.assign({}, operatorIdentityInfo || declaration, {hasOperatorInfo:false,conflict:true});
+        if (legalOperatorInfo) legalOperatorInfo = Object.assign({}, legalOperatorInfo, {hasOperatorInfo:false,conflict:true});
+        operatorIdentityProbe.reason = 'entry_operator_declaration_conflict';
+      } else if (declaredIdentity && !isFormalOperatorIdentityRecord_(operatorIdentityInfo)) {
+        operatorIdentityInfo = attachOperatorIdentityProbeProvenance_(declaredIdentity, {url:normalized.topUrl,
+          source:'entry_introduction',operatorRelationSourceOrigin:normalized.origin});
+        operatorIdentityProbe.observationComplete = true;
+        operatorIdentityProbe.sourceUrl = normalized.topUrl;
+        operatorIdentityProbe.sourceType = 'company_profile';
+        operatorIdentityProbe.reason = 'entry_operator_declaration_observed';
+      }
+    }
     // Keep a completed, non-positive profile observation tied to the exact
     // entry/run and the directly linked corporate origin. Never promote it.
     if (selectedOperatorIdentityCandidate && selectedOperatorIdentityCandidate.unconfirmedFooterProfileCandidate === true &&
@@ -15510,7 +15594,7 @@ function summarizeJsonLdTextsLight(texts, source) {
   };
 }
 
-async function collectHtmlContentJsonLdSummaryLight(page) {
+async function collectHtmlContentJsonLdSummaryLight(page, opts = {}) {
   try {
     const html = await page.content();
     const $ = cheerio.load(html || '');
@@ -15526,6 +15610,33 @@ async function collectHtmlContentJsonLdSummaryLight(page) {
     summary.htmlContentLdJsonObserved = true;
     summary.timedOut = false;
     summary.scanFailed = false;
+    if (opts.sourceRunId && opts.navigationCompleted === true) {
+      // Read the existing document only. CSS-hidden descendants must not turn
+      // into an operator declaration when serialized by page.content().
+      const intro = await page.evaluate(() => {
+        const main = document.querySelector('main,[role="main"]');
+        const visible = el => {
+          for (let node=el; node && node.nodeType===1; node=node.parentElement) {
+            const css=getComputedStyle(node);
+            if (node.hidden || node.getAttribute('aria-hidden')==='true' || css.display==='none' || css.visibility==='hidden' || css.visibility==='collapse' || Number(css.opacity)===0) return false;
+          }
+          return el.getClientRects().length>0;
+        };
+        const headings = main ? Array.from(main.querySelectorAll('h1')).filter(el=>visible(el) && !el.parentElement.closest('nav,header,footer,aside,blockquote,[role="navigation"],[role="banner"],[role="contentinfo"]')) : [];
+        if (headings.length!==1 || !headings[0].parentElement) return null;
+        const scope=headings[0].parentElement;
+        const nodes=Array.from(scope.querySelectorAll('*'));
+        if (nodes.length>300 || !visible(scope) || scope.matches('main,[role="main"]')) return null;
+        const clone=scope.cloneNode(true), copies=Array.from(clone.querySelectorAll('*'));
+        nodes.forEach((node,i)=>{if(!visible(node))copies[i].remove();});
+        const title=document.createElement('title'); title.textContent=document.title;
+        return {html:title.outerHTML+'<main>'+clone.outerHTML+'</main>',url:location.href};
+      }).catch(()=>null);
+      if (intro) summary.entryOperatorDeclarationV1 = extractOperatorIdentityInfoFromHtml_(intro.html, opts.entryKey, {
+        highConfidenceCompanyProfile:true, entryOperatorContextV1:{entryKey:opts.entryKey,
+          documentUrl:intro.url,sourceRunId:opts.sourceRunId,navigationCompleted:true,visibleIntroductionObserved:true}
+      });
+    }
     return summary;
   } catch (e) {
     const error = String(e && (e.message || e) || '').slice(0, 180);
@@ -19567,7 +19678,7 @@ async function buildGeoSignalsV1(page, url, opts = {}) {
     // This collector is a local page-content read, not a second network
     // request. In light mode it completes the rendered-DOM observation so
     // JSON-LD absence can be established without weakening its authority.
-    const htmlContentJsonLdSummary = await collectHtmlContentJsonLdSummaryLight(page);
+    const htmlContentJsonLdSummary = await collectHtmlContentJsonLdSummaryLight(page, {entryKey:url,sourceRunId:opts.sourceRunId,navigationCompleted:opts.navigationCompleted});
     const scriptSrcJsonLdSummary = balancedMode
       ? await collectSameOriginScriptSrcJsonLdSummaryLight(page, url, shortFastMode
         ? { maxScripts: 3, maxBytesPerScript: 512000 }
@@ -19839,6 +19950,8 @@ async function buildGeoSignalsV1(page, url, opts = {}) {
       version: 'geoSignalsV1',
       generatedAt,
       url: String(url || ''),
+      ...(htmlContentJsonLdSummary.entryOperatorDeclarationV1 && htmlContentJsonLdSummary.entryOperatorDeclarationV1.observed === true
+        ? {entryOperatorDeclarationV1:htmlContentJsonLdSummary.entryOperatorDeclarationV1} : {}),
       primaryMessageObservationSeedV2: observed.primaryMessageObservationSeedV2 || null,
       navigationPathObservationsV1: observed.links && observed.links.navigationPathObservationsV1 || null,
       structuredData: structuredDataLight,
@@ -26907,6 +27020,7 @@ async function scrapeOnce(req, res, lightBudget = null, scrapeOptions = {}) {
         };
       }
       const geoSignalsV1 = await buildGeoSignalsV1(page, finalUrl || urlToFetch, {
+        sourceRunId: runId,
         balancedMode: signalsFirstBalanced,
         shortFastMode: balancedShortFastResponse,
         siteMode,
@@ -30525,6 +30639,8 @@ if (require.main === module) {
 }
 
 module.exports.__lightBudgetTestHooks = {
+  collectHtmlContentJsonLdSummaryLight,
+  normalizeDiscoverTopUrl,
   resolveLightEntryNavigationV1_,
   createLightEntryHttpFailureV1_,
   sendLightEntryHttpFailureV1_,
