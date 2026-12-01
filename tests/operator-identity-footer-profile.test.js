@@ -45,5 +45,28 @@ assert.equal(h.collectOfficialExternalOperatorProfileCandidates_({footerLinks:[l
   }else assert.ok(!['bounded_footer_brand_profile_probe','bounded_header_brand_profile_probe'].includes(info?.provenance?.source),kind);
   if(kind==='header_width'&&process.env.OPERATOR_HEADER_OUTPUT)fs.writeFileSync(process.env.OPERATOR_HEADER_OUTPUT,JSON.stringify({identityInfo:info,observation:obs},null,2));
  }
+
+ // 同じ取得済み会社情報を、到達段数ではなく採用ページの完了で保持する。
+ for(const source of ['footer','header']) for(const stage of ['root','hub','detail']) {
+  const hub=company+'company/',finalUrl=stage==='root'?company:stage==='hub'?hub:detail;
+  const cs=candidates.map(c=>({...c,source,sources:[source],profileCompanyName:source==='header'?'Fixture株式会社':null}));
+  const plan=h.buildOperatorIdentityProbeSelectionPlan_(cs,'saas',2);
+  const discovered={candidates:[],totalCandidates:0,sourceSummary:{},errors:[],operatorIdentityCandidates:cs,operatorIdentityAuditCandidates:cs,operatorIdentitySelectionPlan:plan};
+  const calls=[],signals={},budget=h.createLightRequestBudget_(Date.now());
+  await runtime.exports.runFixture(discovered,async(urls,opts)=>({pages:urls.map(url=>{
+   calls.push(url);assert.ok(calls.length<=3);assert.equal(opts.lightBudget,budget);
+   const name=url===finalUrl?'Ｆｉｘｔｕｒｅ株式会社':'Fixture株式会社';
+   const body='<dl><dt>会社名</dt><dd>'+name+'</dd>'+(url===finalUrl?'<dt>所在地</dt><dd>東京都千代田区架空1-2-3</dd>':'')+'</dl>';
+   const link=url===company&&stage!=='root'?'<a href="/company/">企業情報</a>':url===hub&&stage==='detail'?'<a href="/about/company-profile">会社概要</a>':'';
+   return h.parseSubpageJsonLdLightHtml(url,url,200,'<main>'+body+link+'</main>','saas',opts);
+  })}),signals,entry,{siteMode:'saas',maxObserve:5,lightBudget:budget,sourceRunId:runId,entryKey:entry});
+  const info=signals.trustSignals.operatorIdentityInfo;
+  assert.deepEqual(calls,stage==='root'?[company]:stage==='hub'?[company,hub]:[company,hub,detail]);
+  assert.equal(info.hasOperatorInfo,false);assert.notEqual(info.conflict,true);
+  assert.equal(info.provenance.source,'bounded_'+source+'_brand_profile_probe',source+'/'+stage);
+  assert.equal(info.provenance.candidateSourceUrl,finalUrl);assert.equal(info.provenance.sourceRunId,runId);assert.equal(info.provenance.sourceEntryUrl,entry);
+  assert.equal(signals.operatorIdentityObservationV1.scopeComplete,true);
+  if(process.env.OPERATOR_BOUNDARY_OUTPUT_DIR)fs.writeFileSync(path.join(process.env.OPERATOR_BOUNDARY_OUTPUT_DIR,source+'-'+stage+'.json'),JSON.stringify(signals,null,2));
+ }
  console.log('footer profile integration PASS');
 })().catch(e=>{console.error(e);process.exitCode=1});

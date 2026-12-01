@@ -4699,10 +4699,10 @@ function selectOperatorCompanyProfileFollowupV1_(operatorPage, candidate, firstI
 // continues to fail closed on all conflicting fields, so this does not merge
 // records discovered from different candidates or scopes.
 function classifyOperatorIdentityFieldConflictsV1_(rootInfo, detailInfo) {
-  const normalize = value => normalizeSubpageJsonLdText(value || '').toLowerCase();
+  const normalize = (value, field) => normalizeSubpageJsonLdText(field === 'companyName' ? String(value || '').normalize('NFKC') : value || '').toLowerCase();
   const differs = field => {
-    const rootValue = normalize(rootInfo && (rootInfo[field] || (field === 'companyName' && rootInfo.operatorName)));
-    const detailValue = normalize(detailInfo && (detailInfo[field] || (field === 'companyName' && detailInfo.operatorName)));
+    const rootValue = normalize(rootInfo && (rootInfo[field] || (field === 'companyName' && rootInfo.operatorName)), field);
+    const detailValue = normalize(detailInfo && (detailInfo[field] || (field === 'companyName' && detailInfo.operatorName)), field);
     return !!rootValue && !!detailValue && rootValue !== detailValue;
   };
   const disclosureFields = ['address', 'telephone'].filter(differs);
@@ -7857,10 +7857,10 @@ async function collectDiscoverLinksFromPage(page) {
     // in main content or combine two distinct footer companies.
     const visibleLogo = el => el && !el.closest('[hidden],[aria-hidden="true"]') &&
       el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
-    const nameCore = value => clean(value).replace(/^(?:株式会社|有限会社|合同会社)|(?:株式会社|有限会社|合同会社)$/g, '').trim();
+    const nameCore = value => clean(String(value || '').normalize('NFKC')).replace(/^(?:株式会社|有限会社|合同会社)|(?:株式会社|有限会社|合同会社)$/g, '').trim();
     const footerNames = [...new Set(queryAllDeep('footer img[alt],[role="contentinfo"] img[alt]', {maxNodes:40})
       .filter(img => visibleLogo(img) && /logo/i.test([img.className,img.parentElement && img.parentElement.className,img.getAttribute('src')].join(' ')))
-      .map(img => clean(img.alt)).filter(name => name && name.length <= 120))];
+      .map(img => clean(String(img.alt || '').normalize('NFKC'))).filter(name => name && name.length <= 120))];
     const headerCompanyName = a => {
       const img=a.querySelector('img[alt]:not([aria-hidden="true"])');
       if (!a.closest('header,[role="banner"]') || !visibleLogo(a) || !visibleLogo(img) || footerNames.length !== 1 ||
@@ -13748,14 +13748,14 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
     if (selectedOperatorIdentityCandidate && selectedOperatorIdentityCandidate.unconfirmedFooterProfileCandidate === true &&
         operatorIdentityInfo && operatorIdentityInfo.observed === true && operatorIdentityInfo.hasOperatorInfo === false &&
         operatorIdentityInfo.hasCompanyName === true && operatorIdentityInfo.hasAddress === true && operatorIdentityInfo.conflict !== true &&
-        operatorIdentityProbe.observationComplete === true && operatorIdentityProbe.landingProbeResult === 'fetched' &&
-        operatorIdentityProbe.detailProbeResult === 'fetched' && operatorIdentityProbe.totalOperatorProbeCount <= 3 &&
+        operatorIdentityInfo.observationComplete === true && operatorIdentityProbe.observationComplete === true &&
+        operatorIdentityProbe.landingProbeResult === 'fetched' && operatorIdentityProbe.totalOperatorProbeCount >= 1 && operatorIdentityProbe.totalOperatorProbeCount <= 3 &&
         /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(opts.sourceRunId || ''))) {
       try {
         const candidate = selectedOperatorIdentityCandidate;
         if (normalizeDiscoverTopUrl(candidate.operatorProfileEntryUrl).topUrl === normalized.topUrl &&
             new URL(operatorIdentityInfo.sourceUrl).origin === new URL(candidate.url).origin &&
-            (candidate.source !== 'header' || (candidate.profileCompanyName && !operatorIdentityFieldsConflict_({companyName:String(candidate.profileCompanyName).normalize('NFKC')},{companyName:String(operatorIdentityInfo.companyName || '').normalize('NFKC')})))) {
+            (candidate.source !== 'header' || (candidate.profileCompanyName && !operatorIdentityFieldsConflict_({companyName:candidate.profileCompanyName},{companyName:operatorIdentityInfo.companyName})))) {
           operatorIdentityInfo.provenance = {source:candidate.source === 'header' ? 'bounded_header_brand_profile_probe' : 'bounded_footer_brand_profile_probe',scope:'company_profile_page',
             profileCompanyName:candidate.profileCompanyName || null,
             candidateSourceUrl:operatorIdentityInfo.sourceUrl,landingSourceUrl:candidate.url,sourceEntryUrl:normalized.topUrl,

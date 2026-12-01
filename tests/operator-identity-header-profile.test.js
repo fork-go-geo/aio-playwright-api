@@ -11,6 +11,9 @@ const {chromium}=require('playwright');const h=require('../index.js').__lightBud
  assert.equal(cs[0].officialExternalOperatorProfile,undefined);assert.equal(h.buildObservedCompanyProfileRelationEvidenceV1_(cs[0],{ok:true},{hasCompanyName:true,hasAddress:true},'corporate'),null);
  const base='<header><div class="logo"><a href="https://operator.fixture.invalid/"><img width="180" height="30" alt="架空運営" /></a></div></header><footer><div class="logo"><img width="180" height="30" alt="架空運営合同会社" /></div></footer>';
  for(const [label,markup,count] of [
+ ['width',base.replace('alt="架空運営"','alt="Fixture"').replace('架空運営合同会社','Ｆｉｘｔｕｒｅ合同会社'),1],
+ ['same footer company width duplicate',base.replace('架空運営合同会社','Ｆｉｘｔｕｒｅ合同会社').replace('alt="架空運営"','alt="Fixture"').replace('</footer>','<div class="logo"><img width="180" height="30" alt="Fixture合同会社" /></div></footer>'),1],
+ ['width different company',base.replace('alt="架空運営"','alt="Fixture"').replace('架空運営合同会社','Ｏｔｈｅｒ合同会社'),0],
  ['normal',base,1],['different footer',base.replace('架空運営合同会社','別会社合同会社'),0],
  ['missing footer',base.split('<footer>')[0],0],['sponsor body',base.replaceAll('header','main'),0],
  ['multiple footer identities',base.replace('</footer>','<div class="logo"><img width="180" height="30" alt="別会社合同会社" /></div></footer>'),0],

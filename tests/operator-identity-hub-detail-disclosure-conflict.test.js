@@ -107,3 +107,8 @@ console.log(JSON.stringify({
     formalRecordUsesExistingProducerPath: true
   }
 }));
+
+// 同一会社の文字幅だけの差を別会社と誤判定しない。
+assert.strictEqual(hooks.operatorIdentityFieldsConflict_({companyName:'Fixture株式会社'},{companyName:'Ｆｉｘｔｕｒｅ株式会社'}),false);
+assert.strictEqual(hooks.operatorIdentityFieldsConflict_({companyName:'Ａ株式会社'},{companyName:'Ｂ株式会社'}),true);
+assert.deepStrictEqual(hooks.classifyOperatorIdentityFieldConflictsV1_({companyName:'Fixture株式会社',address:'１番',telephone:'０１'},{companyName:'Ｆｉｘｔｕｒｅ株式会社',address:'1番',telephone:'01'}),{identityConflict:false,disclosureConflict:true,disclosureFields:['address','telephone']});
