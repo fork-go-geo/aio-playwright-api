@@ -4058,6 +4058,67 @@ function extractLegalOperatorInfoFromHtml_(html, sourceUrl, meta = {}) {
     if (sourceType === 'legal' && !isLegalOperatorCandidatePath_(sourceUrl) && !isLegalOperatorCandidateText_(pageHay)) return empty;
     if (sourceType === 'company_profile' && !(meta && meta.highConfidenceCompanyProfile === true)) return empty;
 
+    // An explicit WebSite publisher belongs to this entry only when its URL,
+    // current document and run agree. Resolve within the already fetched JSON-LD;
+    // a reference alone or an unrelated Organization is never identity evidence.
+    if (meta.entryJsonLdContextV1) {
+      const context=meta.entryJsonLdContextV1, entry=normalizeDiscoverTopUrl(context.entryKey);
+      const document=normalizeDiscoverTopUrl(context.documentUrl), observed=normalizeDiscoverTopUrl(sourceUrl);
+      if (!entry.ok || !document.ok || !observed.ok || document.topUrl!==entry.topUrl || observed.topUrl!==entry.topUrl ||
+          context.navigationCompleted!==true || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(context.sourceRunId||''))) return empty;
+      const nodes=[];
+      let truncated=false;
+      const walk=(value,depth=0)=>{
+        if (!value || typeof value!=='object') return;
+        if (depth>12 || nodes.length>=1000) {truncated=true;return;}
+        if (Array.isArray(value)) {value.forEach(item=>walk(item,depth+1));return;}
+        nodes.push(value);
+        for (const key of ['@graph','publisher','contactPoint']) if(value[key]) walk(value[key],depth+1);
+      };
+      extractJsonLdFromHtml(String(html||'')).forEach(value=>walk(value));
+      if (truncated) return empty;
+      const types=node=>(Array.isArray(node['@type'])?node['@type']:[node['@type']]).map(normalizeSubpageJsonLdType);
+      const id=value=>{try {const url=new URL(String(value||''),context.documentUrl);return value && /^https?:$/.test(url.protocol)?url.href:'';}catch(_){return '';}};
+      // Ignore thin references, but never merge multiple material definitions.
+      const resolve=(ref)=>{
+        if (!ref || Array.isArray(ref) || typeof ref!=='object') return null;
+        const key=id(ref['@id']);
+        const definitions=(key?nodes.filter(node=>id(node['@id'])===key):[ref]).filter(node=>Object.keys(node).some(k=>!['@id','@context','@type'].includes(k)));
+        if (!definitions.length) return null;
+        const contains=(full,part)=>{
+          if (part===null || typeof part!=='object') return full===part;
+          if (!full || typeof full!=='object' || Array.isArray(full)!==Array.isArray(part)) return false;
+          return Object.keys(part).every(key=>key==='@context' || contains(full[key],part[key]));
+        };
+        return definitions.find(full=>definitions.every(part=>contains(full,part))) || null;
+      };
+      const websites=nodes.filter(node=>types(node).includes('WebSite') && typeof node.url==='string' && normalizeDiscoverTopUrl(node.url).topUrl===entry.topUrl).map(resolve);
+      if (!websites.length || websites.some(node=>!node)) return empty;
+      const publishers=websites.map(node=>resolve(node.publisher));
+      if (publishers.some(node=>!node || !types(node).some(type=>['Organization','Corporation','LocalBusiness'].includes(type)))) return empty;
+      const org=publishers[0];
+      if (publishers.some(node=>node!==org)) return empty;
+      const text=value=>typeof value==='string'?normalizeSubpageJsonLdText(value):'';
+      const companyName=text(org.name);
+      if (!companyName || companyName.length>120) return empty;
+      const address=typeof org.address==='string'?text(org.address):org.address && !Array.isArray(org.address) && typeof org.address==='object'
+        ? ['postalCode','addressRegion','addressLocality','streetAddress'].map(key=>text(org.address[key])).filter(Boolean).join(' ') : '';
+      const points=org.contactPoint?(Array.isArray(org.contactPoint)?org.contactPoint:[org.contactPoint]):[];
+      const resolvedPoints=points.map(resolve);
+      const phones=[text(org.telephone),...resolvedPoints.filter(Boolean).map(point=>text(point.telephone))].filter(Boolean);
+      // Preserve one unambiguous published phone. Unresolved/multiple contacts
+      // do not invalidate the publisher, but must not become phone absence.
+      const telephone=resolvedPoints.every(Boolean) && phones.length && phones.every(normalizeJpPhone) && new Set(phones.map(normalizeJpPhone)).size===1?phones[0]:'';
+      return Object.assign({},empty,{observed:true,observationComplete:true,sourceUrl:entry.topUrl,
+        companyName,operatorName:companyName,address,telephone,hasCompanyName:true,hasOperatorName:true,
+        hasAddress:!!address,hasTelephone:!!telephone,hasOperatorInfo:true,conflict:false,
+        extractionMethod:'entry_jsonld_publisher',evidenceLabels:['WebSite.url / publisher / Organization'],
+        identityEvidenceV1:{version:'operator_identity_relation_evidence_v1',kind:'explicit_same_origin_company_profile_relation',
+          explicit:true,currentRun:true,relationLabel:'対象WebSiteのpublisher',relationSource:'explicit_entry_jsonld_publisher',
+          relationSourceOrigin:entry.origin,candidateSourceUrl:entry.topUrl,entryKey:entry.topUrl,sourceRunId:context.sourceRunId,
+          subject:entry.topUrl,organizationId:id(org['@id'])}});
+    }
+
     // An entry introduction can explicitly identify its own operator without
     // a company-profile table. Keep that declaration in the existing extractor,
     // with its DOM subject and current navigation identity, never a name scan.
@@ -12175,7 +12236,7 @@ function applyObservedEntryOperatorDeclarationV1_(declaration, opts, normalized,
       operatorIdentityProbe.reason = 'entry_operator_declaration_conflict';
     } else if (declaredIdentity && (state.preferCurrentEntry === true || !isFormalOperatorIdentityRecord_(operatorIdentityInfo))) {
       operatorIdentityInfo = attachOperatorIdentityProbeProvenance_(declaredIdentity, {url:normalized.topUrl,
-        source:'entry_introduction',operatorRelationSourceOrigin:normalized.origin});
+        source:declaration.extractionMethod==='entry_jsonld_publisher'?'entry_jsonld_publisher':'entry_introduction',operatorRelationSourceOrigin:normalized.origin});
       operatorIdentityProbe.observationComplete = true;
       operatorIdentityProbe.sourceUrl = normalized.topUrl;
       operatorIdentityProbe.sourceType = 'company_profile';
@@ -14128,7 +14189,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
       structuredIdentity: { sourceRunId: opts.sourceRunId, entryKey: opts.entryKey || normalized.topUrl },
       positiveAddress: !!(trustPhone.address || trustPhone.hasAddress === true || (legalOperatorInfo && legalOperatorInfo.address) || (structuredPhone.organizationProfile && structuredPhone.organizationProfile.address)),
       structuredAddressAbsent: !!(orgPhone && orgPhone.observationComplete === true && orgPhone.addressObservedCount === 0 && structuredPhone.observationLimited === false),
-      structuredPhoneAbsent: !!(orgPhone && orgPhone.observationComplete === true && orgPhone.telephoneObservedCount === 0 && structuredPhone.observationLimited === false)
+      structuredPhoneAbsent: !!(orgPhone && orgPhone.observationComplete === true && orgPhone.telephoneObservedCount === 0 && !(orgPhone.contactPointObservedCount > 0) && structuredPhone.observationLimited === false)
     });
     if (positiveContactSignals) contactObservationAudit.pickerReason = 'positive_page_phone';
     geoSignalsV1.trustSignals = geoSignalsV1.trustSignals || {};
@@ -15861,6 +15922,18 @@ async function collectHtmlContentJsonLdSummaryLight(page, opts = {}) {
         highConfidenceCompanyProfile:true, entryOperatorContextV1:{entryKey:opts.entryKey,
           documentUrl:intro.url,sourceRunId:opts.sourceRunId,navigationCompleted:true,visibleIntroductionObserved:true}
       });
+    }
+    if (opts.sourceRunId && opts.navigationCompleted===true) {
+      const declaration=extractOperatorIdentityInfoFromHtml_(html,opts.entryKey,{highConfidenceCompanyProfile:true,
+        entryJsonLdContextV1:{entryKey:opts.entryKey,documentUrl:page.url(),sourceRunId:opts.sourceRunId,navigationCompleted:true}});
+      if (declaration.observed===true) {
+        const introduction=summary.entryOperatorDeclarationV1;
+        if (introduction && introduction.observed===true && (introduction.conflict===true || operatorIdentityFieldsConflict_(introduction,declaration))) {
+          declaration.conflict=true;declaration.hasOperatorInfo=false;declaration.identityEvidenceV1.explicit=false;
+        }
+        summary.entryOperatorDeclarationV1=declaration;
+        if (!declaration.conflict) summary.organizationProfile={address:declaration.address||null,telephone:declaration.telephone||null,source:'html_content_ldjson_publisher'};
+      }
     }
     return summary;
   } catch (e) {

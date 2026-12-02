@@ -56,9 +56,10 @@ const results=[];
  // 実attach経路でフォームありでも電話確認が実行され、取得追加なしで完了する。
  const phoneEntry='https://phone.fixture.invalid/',phoneRun='05358a52-9e17-4d24-880a-6b78e9bc47bf';
  const phoneHtml='<title>サービスの案内</title><body><main><h1>サービスの案内</h1><p>'+ 'サービスをわかりやすく説明します。'.repeat(100)+'</p><a href="/contact/">お問い合わせ</a></main></body>';
- for(const route of ['complete','failed_contact','old_entry','partial_dom','budget']){
+ for(const route of ['complete','failed_contact','old_entry','partial_dom','budget','contact_point']){
   const candidates=[{url:phoneEntry+'contact/',label:'お問い合わせ',source:'nav',sources:['nav'],score:100}];
   const signals={navigationPathObservationsV1:{inputObserved:true,observationLimited:false,kinds:{contact:{classificationComplete:true,matchedCount:1}}},renderedDomObservationV1:{navigationCompleted:true,domContentObserved:true,observationLimited:false},structuredData:{observationLimited:false,structuredDataQualityV1:{organization:{observationComplete:true,telephoneObservedCount:0,addressObservedCount:0}}}};
+  if(route==='contact_point')signals.structuredData.structuredDataQualityV1.organization.contactPointObservedCount=1;
   const counts={discovery:0,requests:0,entryScan:0};
   const page={evaluate:async()=>{counts.entryScan++;return {url:route==='old_entry'?phoneEntry+'other/':phoneEntry,html:phoneHtml,observationHtml:phoneHtml,readyState:'complete',complete:route!=='partial_dom',legacyComplete:true,legacyFramesComplete:true};}};
   const opts={siteMode:'saas',entryKey:phoneEntry,sourceRunId:phoneRun,maxObserve:5,page,fixturePhone:true,fixtureRoute:route==='failed_contact'?'observation_error':route,lightBudget:h.createLightRequestBudget_(Date.now()-(route==='budget'?300000:0))};
@@ -73,5 +74,47 @@ const results=[];
   }else assert.notEqual(signals.trustSignals&&signals.trustSignals.hasPhone,false,route);
   assert.equal(counts.requests,route==='budget'?0:1,'電話確認のためのHTTP追加なし');
  }
- console.log(JSON.stringify({pass:true,fixture:'entry_operator_orchestration',cases:results.length+3,results}));
+ // Published WebSite → publisher identity uses the same bounded attach path.
+ const publisherEntry='https://www.rakus.co.jp/rakurakucloud/hanbai/',publisherRun='c87d005a-72de-41a8-8526-f30384b00716';
+ const actual=fs.readFileSync(path.join(__dirname,'fixtures/operator-entry-jsonld-actual.html'),'utf8');
+ const sourceNodes=JSON.parse(actual.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1]);
+ for (const variant of ['actual','graph','thin_reference','duplicate_identical','duplicate_conflict','other_entry','old_run','unrelated','external_unresolved','contact_reference','contact_unresolved','multiple_phones','direct_phone','other_phone','duplicate_phone_conflict','document_mismatch','empty_phone','invalid_phone','string_contact','same_phone_format','website_conflict']) {
+  const nodes=JSON.parse(JSON.stringify(sourceNodes)),org=nodes.find(n=>n['@type']==='Organization'),site=nodes.find(n=>n['@type']==='WebSite');
+  if(variant==='thin_reference')nodes.push({'@id':org['@id'],'@type':'Organization'});
+  if(variant==='duplicate_identical')nodes.push(JSON.parse(JSON.stringify(org)));
+  if(variant==='duplicate_conflict')nodes.push({...org,name:'別会社'});
+  if(variant==='website_conflict')nodes.push({...site,url:'https://www.rakus.co.jp/other/'});
+  if(variant==='other_entry')site.url='https://www.rakus.co.jp/other/';
+  if(variant==='unrelated')delete site.publisher;
+  if(variant==='external_unresolved')site.publisher={'@id':'https://unresolved.example/org'};
+  if(variant==='contact_reference'){const point=Array.isArray(org.contactPoint)?org.contactPoint[0]:org.contactPoint;nodes.push({...point,'@id':'#contact'});org.contactPoint={'@id':'#contact'};}
+  if(variant==='contact_unresolved')org.contactPoint={'@id':'#missing'};
+  if(variant==='multiple_phones')org.telephone='03-0000-0000';
+  if(variant==='empty_phone')org.contactPoint.telephone='';
+  if(variant==='invalid_phone')org.contactPoint.telephone='not a telephone';
+  if(variant==='string_contact')org.contactPoint='https://unresolved.example/contact';
+  if(variant==='same_phone_format')org.telephone='03-6675-3811';
+  if(variant==='direct_phone'){org.telephone='+81-3-6675-3811';delete org.contactPoint;}
+  if(variant==='other_phone')nodes.push({'@type':'Organization','@id':'#unrelated',name:'無関係会社',telephone:'03-0000-0000'});
+  if(variant==='duplicate_phone_conflict')nodes.push({...org,telephone:'03-0000-0000',contactPoint:{telephone:'03-9999-9999'}});
+  const markup='<script type="application/ld+json">'+JSON.stringify(variant==='graph'?{'@graph':nodes}:nodes)+'</script>';
+  const page={content:async()=>markup,evaluate:async()=>null,url:()=>variant==='document_mismatch'?publisherEntry+'other/':publisherEntry};
+  const summary=await h.collectHtmlContentJsonLdSummaryLight(page,{entryKey:publisherEntry,sourceRunId:publisherRun,navigationCompleted:true});
+  const current=summary.entryOperatorDeclarationV1;
+  if(variant==='old_run')current.identityEvidenceV1.sourceRunId='95358a52-9e17-4d24-880a-6b78e9bc47bf';
+  const signals={entryOperatorDeclarationV1:current,structuredData:{organizationProfile:summary.organizationProfile}},counts={discovery:0,requests:0};
+  await runtime.exports.runEntryOrchestration({candidates:[],totalCandidates:0,sourceSummary:{},errors:[],operatorIdentityAuditCandidates:[],operatorIdentityCandidates:[],operatorIdentitySelectionPlan:{selected:[],eligibleCandidateCount:0}},signals,
+   {siteMode:'saas',entryKey:publisherEntry,sourceRunId:publisherRun,lightBudget:h.createLightRequestBudget_(Date.now())},counts);
+  const info=signals.trustSignals&&signals.trustSignals.operatorIdentityInfo;
+  if(['website_conflict','duplicate_conflict','duplicate_phone_conflict','other_entry','document_mismatch','old_run','unrelated','external_unresolved'].includes(variant)) assert.notEqual(info&&info.hasOperatorInfo,true,variant);
+  else {
+   assert.ok(info,variant+' must produce formal identity');assert.equal(info.hasOperatorInfo,true,variant);assert.equal(info.companyName,'株式会社ラクス');assert.equal(info.identityEvidenceV1.sourceRunId,publisherRun);
+   assert.equal(info.identityEvidenceV1.entryKey,h.normalizeDiscoverTopUrl(publisherEntry).topUrl);assert.equal(signals.operatorIdentityObservationV1.signalState,'true');
+   if(['contact_unresolved','multiple_phones','empty_phone','invalid_phone','string_contact'].includes(variant))assert.equal(info.telephone,'');
+   else {assert.equal(info.telephone,variant==='same_phone_format'?'03-6675-3811':'+81-3-6675-3811');assert.equal(summary.organizationProfile.telephone,info.telephone);}
+  }
+  assert.equal(counts.requests,0,'publisher identity adds no request');
+  if(variant==='actual' && process.env.JSONLD_OPERATOR_OUTPUT)fs.writeFileSync(process.env.JSONLD_OPERATOR_OUTPUT,JSON.stringify({entry:publisherEntry,run:publisherRun,signals},null,2));
+ }
+ console.log(JSON.stringify({pass:true,fixture:'entry_operator_orchestration',cases:results.length+3+6+21,results}));
 })().catch(error=>{console.error(error);process.exit(1);});

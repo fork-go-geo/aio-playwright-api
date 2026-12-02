@@ -49,5 +49,14 @@ function html(body,style=''){return `<html><head><title>検証サービス</titl
  const legalOnlyConflict=handoff(raw,{},null,legal);assert.equal(legalOnlyConflict.identityInfo.hasOperatorInfo,false);assert.equal(legalOnlyConflict.legalIdentity.hasOperatorInfo,false);
  const priorConflict={...adopted.identityInfo,hasOperatorInfo:false,conflict:true};assert.equal(handoff(raw,{},priorConflict).identityInfo.hasOperatorInfo,false);
  assert.equal(handoff(raw,{},adopted.identityInfo).identityInfo,adopted.identityInfo);
+ const publisherEntry='https://www.rakus.co.jp/rakurakucloud/hanbai/';
+ const publisherHtml=fs.readFileSync(require('node:path').join(__dirname,'fixtures/operator-entry-jsonld-actual.html'),'utf8');
+ const publisherPage=await browser.newPage();let publisherCalls=0;
+ await publisherPage.route('**/*',route=>{publisherCalls++;return route.request().url()===publisherEntry?route.fulfill({status:200,contentType:'text/html; charset=utf-8',body:publisherHtml}):route.abort();});
+ await publisherPage.goto(publisherEntry);const beforePublisher=publisherCalls;
+ const publisherSummary=await h.collectHtmlContentJsonLdSummaryLight(publisherPage,{sourceRunId:run,entryKey:publisherEntry,navigationCompleted:true});
+ const publisher=h.applyObservedEntryOperatorDeclarationV1_(publisherSummary.entryOperatorDeclarationV1,{sourceRunId:run,entryKey:publisherEntry},h.normalizeDiscoverTopUrl(publisherEntry),{operatorIdentityInfo:null,legalOperatorInfo:null,operatorIdentityProbe:{}});
+ assert.equal(publisher.operatorIdentityInfo.hasOperatorInfo,true);assert.equal(publisher.operatorIdentityInfo.companyName,'株式会社ラクス');
+ assert.equal(publisherSummary.organizationProfile.telephone,'+81-3-6675-3811');assert.equal(publisherCalls,beforePublisher,'JSONLD relation adds no fetch');
  await browser.close();console.log(JSON.stringify({pass:true,fixture:'entry_operator_declaration',actualName:raw.companyName,networkFetchesAdded:0}));
 })().catch(e=>{console.error(e);process.exit(1)});
