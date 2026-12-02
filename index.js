@@ -7939,6 +7939,37 @@ async function collectDiscoverLinksFromPage(page) {
       walk(document, 0);
       return out;
     };
+    // Reuse the rendered observation's named-footer contract: explicit
+    // marker, visible unique outermost wrapper. Apply the same bounded
+    // contract to legacy global navigation, never to arbitrary body links.
+    const visibleLegacy = el => {
+      if (!el || !el.isConnected || el.closest('[hidden],[aria-hidden="true"]')) return false;
+      for (let node=el;node && node.nodeType===1;node=node.parentElement) {
+        const css=getComputedStyle(node);
+        if (css.display==='none' || css.visibility==='hidden' || css.visibility==='collapse' || Number(css.opacity)===0) return false;
+      }
+      return el.getClientRects().length>0;
+    };
+    const legacyMarkerSelector=['id','class','aria-label','data-region','data-footer']
+      .flatMap(attr=>['footer','header','nav','フッター'].map(word=>'['+attr+'*="'+word+'" i]')).join(',');
+    const legacyMarkerNodes=queryAllDeep(legacyMarkerSelector,{maxNodes:2048});
+    const legacyAnchors=queryAllDeep('a[href]',{maxNodes:500});
+    const legacyRoot = (markerRe, excludedRoot=null) => {
+      const marked = el => markerRe.test(clean([el.id||'',typeof el.className==='string'?el.className:'',
+        el.getAttribute('aria-label')||'',el.getAttribute('data-region')||'',el.getAttribute('data-footer')||''].join(' ')).toLowerCase());
+      const roots=legacyMarkerNodes
+        .filter(el=>marked(el) && visibleLegacy(el) && !(excludedRoot && excludedRoot.contains(el)) && !el.closest('main,article,aside,[role="main"],blockquote'))
+        .filter(el=>{for(let parent=el.parentElement;parent;parent=parent.parentElement)if(marked(parent)&&visibleLegacy(parent))return false;return true;});
+      return roots.length===1?roots[0]:null;
+    };
+    const legacyFooter=legacyRoot(/(?:^|[\s_-])footer(?:[\s_-]|$)|フッター/);
+    const legacyNavigation=legacyRoot(/(?:^|[\s_-])(?:header|nav|navigation|gnav|globalnav)(?:[\s_-]|$)/,legacyFooter);
+    const inLegacy=(a,root)=>!!(root && root.contains(a) && visibleLegacy(a));
+    const legacyLinks=(root,cap)=>(root?Array.from(root.querySelectorAll('a[href]')).slice(0,cap):[]).filter(a=>{
+      try{return new URL(a.href,location.href).origin===location.origin && visibleLegacy(a);}catch(_){return false;}
+    });
+    const footerScope=a=>!!a.closest('footer,[role="contentinfo"]') || inLegacy(a,legacyFooter);
+    const navigationScope=a=>!!a.closest('nav,[role="navigation"],header') || inLegacy(a,legacyNavigation);
     const groupHeadingFor = (a) => {
       const relationRe = /運営会社|運営元|運営者情報|運営主体|事業者情報|operating\s+company|\boperator\b|\bcompany\b/i;
       const compactLabel = el => {
@@ -7946,7 +7977,7 @@ async function collectDiscoverLinksFromPage(page) {
         const value = clean(el.innerText || el.textContent || '');
         return value.length <= 80 && relationRe.test(value) ? value : '';
       };
-      const boundary = a.closest('footer,[role="contentinfo"],nav,[role="navigation"],header');
+      const boundary = a.closest('footer,[role="contentinfo"],nav,[role="navigation"],header') || (inLegacy(a,legacyFooter)?legacyFooter:inLegacy(a,legacyNavigation)?legacyNavigation:null);
       for (let node=a.parentElement, depth=0; node && node!==boundary && depth<4; node=node.parentElement, depth++) {
         const labels=Array.from(node.children || []).filter(el=>!el.contains(a) && clean(el.innerText || el.textContent || ''));
         if (labels.length===1) {
@@ -7986,10 +8017,10 @@ async function collectDiscoverLinksFromPage(page) {
       // A footer may contain its own <nav>. Preserve both landmark facts so
       // one anchor observed through overlapping selectors cannot impersonate
       // independent navigation and footer corroboration.
-      navigationScope: !!a.closest('nav,[role="navigation"],header'),
-      footerScope: !!a.closest('footer,[role="contentinfo"]')
+      navigationScope: navigationScope(a),
+      footerScope: footerScope(a)
     });
-    const allLinks = queryAllDeep('a[href]', { maxNodes: 500 }).map(linkFrom).filter(x => x.href);
+    const allLinks = legacyAnchors.map(linkFrom).filter(x => x.href);
     // Preserve a tiny, explicitly-labelled operator/company relation pool
     // before the ordinary all-link cap is applied. This is a bounded metadata
     // scan of already-rendered DOM only; it neither fetches URLs nor widens
@@ -8014,7 +8045,8 @@ async function collectDiscoverLinksFromPage(page) {
       })
       .slice(0, 2);
     const htmlSitemapLinks = allLinks.filter(x => /sitemap|site-map|サイトマップ/i.test(`${x.href} ${x.text}`)).slice(0, 5);
-    const navLinks = queryAllDeep('nav a[href],[role="navigation"] a[href],header a[href]', { maxNodes: 250 }).map(linkFrom).filter(x => x.href).slice(0, 200);
+    const navLinks = [...new Set(queryAllDeep('nav a[href],[role="navigation"] a[href],header a[href]', {maxNodes:250})
+      .concat(legacyLinks(legacyNavigation,250)))].slice(0,250).map(linkFrom).filter(x=>x.href).slice(0,200);
     const semanticFooterAnchors = queryAllDeep('footer a[href],[role="contentinfo"] a[href]', { maxNodes: 200 });
     // Some sites implement the visual footer with generic containers rather
     // than a footer/contentinfo landmark. Admit only compact definition-list
@@ -8024,7 +8056,7 @@ async function collectDiscoverLinksFromPage(page) {
       .filter(anchor => !!groupHeadingFor(anchor));
     const footerAnchors = [];
     const footerSeen = new Set();
-    semanticFooterAnchors.concat(groupedOperatorAnchors).forEach(anchor => {
+    semanticFooterAnchors.concat(groupedOperatorAnchors,legacyLinks(legacyFooter,200)).forEach(anchor => {
       if (!anchor || footerSeen.has(anchor) || footerAnchors.length >= 160) return;
       footerSeen.add(anchor);
       footerAnchors.push(anchor);
