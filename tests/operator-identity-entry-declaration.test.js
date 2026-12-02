@@ -1,18 +1,15 @@
 'use strict';
-const assert=require('node:assert/strict'), fs=require('node:fs'), vm=require('node:vm');
+const assert=require('node:assert/strict'), fs=require('node:fs');
 const {chromium}=require('playwright');
 const h=require('../index.js').__lightBudgetTestHooks;
 const entry='https://www.actnavi.jp/', run='95358a52-9e17-4d24-880a-6b78e9bc47bf';
 const actual=fs.readFileSync(require('node:path').join(__dirname,'fixtures/operator-entry-actual.html'),'utf8');
-const src=fs.readFileSync(require('node:path').join(__dirname,'../index.js'),'utf8');
-// Exercise the production handoff block itself, without running network discovery.
-const start=src.indexOf('    // Reuse this run\'s already-read entry HTML;');
-const end=src.indexOf('    // Keep a completed, non-positive profile observation',start);
-assert.ok(start>0&&end>start);
+// Exercise the same shared handoff used by normal and budget-limited coverage.
 function handoff(declaration, opts={}, prior=null, priorLegal=null) {
- const context={geoSignalsV1:{entryOperatorDeclarationV1:declaration},opts:{sourceRunId:run,entryKey:entry,...opts},normalized:h.normalizeDiscoverTopUrl(entry),operatorIdentityInfo:prior,legalOperatorInfo:priorLegal||(prior&&prior.sourceType==='legal'?prior:null),operatorIdentityProbe:{attempted:false,observationComplete:false,totalOperatorProbeCount:0},...h};
- vm.runInNewContext(src.slice(start,end),context);
- return {identityInfo:context.operatorIdentityInfo,legalIdentity:context.legalOperatorInfo,probe:context.operatorIdentityProbe};
+ const resolved=h.applyObservedEntryOperatorDeclarationV1_(declaration,{sourceRunId:run,entryKey:entry,...opts},h.normalizeDiscoverTopUrl(entry),{
+  operatorIdentityInfo:prior,legalOperatorInfo:priorLegal||(prior&&prior.sourceType==='legal'?prior:null),operatorIdentityProbe:{attempted:false,observationComplete:false,totalOperatorProbeCount:0}
+ });
+ return {identityInfo:resolved.operatorIdentityInfo,legalIdentity:resolved.legalOperatorInfo,probe:resolved.operatorIdentityProbe};
 }
 function html(body,style=''){return `<html><head><title>検証サービス</title><style>${style}</style></head><body><main><div><h1>検証サービス</h1>${body}</div></main></body></html>`;}
 (async()=>{

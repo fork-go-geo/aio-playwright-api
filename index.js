@@ -12128,6 +12128,32 @@ function attachOperatorIdentityProbeProvenance_(identity, candidate, opts = {}) 
 // company name, address, or telephone, so it can report the bounded probe's
 // state without becoming an identity authority itself.
 const OPERATOR_IDENTITY_OBSERVATION_AUTHORITY_V1 = 'geoSignalsV1_operator_identity_v1';
+// Apply existing current-entry evidence without restarting discovery or fetching.
+function applyObservedEntryOperatorDeclarationV1_(declaration, opts, normalized, state) {
+  let { operatorIdentityInfo, legalOperatorInfo, operatorIdentityProbe } = state;
+  const declarationEvidence = declaration && declaration.identityEvidenceV1;
+  if (declaration && declaration.observed === true && declaration.observationComplete === true && declarationEvidence &&
+      declarationEvidence.sourceRunId === opts.sourceRunId && declarationEvidence.entryKey === normalized.topUrl &&
+      normalizeDiscoverTopUrl(opts.entryKey).topUrl === normalized.topUrl && declaration.sourceUrl === normalized.topUrl) {
+    const declaredIdentity = normalizeOperatorIdentityInfo_(declaration, 'company_profile', {relationEvidence:declarationEvidence});
+    if (declaration.conflict === true || (declaredIdentity &&
+        [operatorIdentityInfo,legalOperatorInfo].some(info => info &&
+          (info.conflict === true || operatorIdentityFieldsConflict_(info, declaredIdentity))))) {
+      operatorIdentityInfo = Object.assign({}, operatorIdentityInfo || declaration, {hasOperatorInfo:false,conflict:true});
+      if (legalOperatorInfo) legalOperatorInfo = Object.assign({}, legalOperatorInfo, {hasOperatorInfo:false,conflict:true});
+      operatorIdentityProbe.reason = 'entry_operator_declaration_conflict';
+    } else if (declaredIdentity && (state.preferCurrentEntry === true || !isFormalOperatorIdentityRecord_(operatorIdentityInfo))) {
+      operatorIdentityInfo = attachOperatorIdentityProbeProvenance_(declaredIdentity, {url:normalized.topUrl,
+        source:'entry_introduction',operatorRelationSourceOrigin:normalized.origin});
+      operatorIdentityProbe.observationComplete = true;
+      operatorIdentityProbe.sourceUrl = normalized.topUrl;
+      operatorIdentityProbe.sourceType = 'company_profile';
+      operatorIdentityProbe.reason = 'entry_operator_declaration_observed';
+    }
+  }
+  return { operatorIdentityInfo, legalOperatorInfo, operatorIdentityProbe };
+}
+
 function buildOperatorIdentityObservationV1_(operatorIdentityInfo, operatorIdentityProbe, opts = {}) {
   const info = operatorIdentityInfo && typeof operatorIdentityInfo === 'object' ? operatorIdentityInfo : null;
   const probe = operatorIdentityProbe && typeof operatorIdentityProbe === 'object' ? operatorIdentityProbe : {};
@@ -12613,6 +12639,8 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
   const coverageBudgetSkippedStart = lightBudget && Array.isArray(lightBudget.skipped)
     ? lightBudget.skipped.length
     : 0;
+  let discoveryInProgress = false;
+  let preserveObservedEntryDeclaration = () => {};
   try {
     emitHeavySiteAudit('attach_start', {
       hasGeoSignalsV1: !!geoSignalsV1,
@@ -12633,6 +12661,38 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
       console.log('[DEBUG][GEOSIGNALS_COVERAGE_INTEGRATION]', JSON.stringify(logPayload));
       return null;
     }
+    const entryDeclarationOnly = normalized.ok ? applyObservedEntryOperatorDeclarationV1_(
+      geoSignalsV1.entryOperatorDeclarationV1, opts, normalized,
+      { operatorIdentityInfo: null, legalOperatorInfo: null,
+        operatorIdentityProbe: { attempted: false, observationComplete: false, totalOperatorProbeCount: 0 } }
+    ) : null;
+    // Only reuse this entry's completed evidence; never restart work after a
+    // budget stop or a discovery exception, and never rescue later observation errors.
+    preserveObservedEntryDeclaration = () => {
+      if (entryDeclarationOnly && entryDeclarationOnly.operatorIdentityInfo) {
+        const trust = geoSignalsV1.trustSignals || (geoSignalsV1.trustSignals = {});
+        const adopted = applyObservedEntryOperatorDeclarationV1_(geoSignalsV1.entryOperatorDeclarationV1, opts, normalized, {
+          operatorIdentityInfo: trust.operatorIdentityInfo || null, legalOperatorInfo: trust.legalOperatorInfo || null,
+          preferCurrentEntry: true, operatorIdentityProbe: { attempted: false, observationComplete: false, totalOperatorProbeCount: 0 }
+        });
+        trust.operatorIdentityInfo = adopted.operatorIdentityInfo;
+        if (adopted.legalOperatorInfo) trust.legalOperatorInfo = adopted.legalOperatorInfo;
+        trust.operatorIdentityProbe = adopted.operatorIdentityProbe;
+        geoSignalsV1.operatorIdentityBridgeProvenanceV1 = {
+          version: 'operator_identity_bridge_provenance_v1', producerReached: true,
+          candidateCount: 0, probeCandidateCount: 0,
+          completeCandidateCount: isFormalOperatorIdentityRecord_(adopted.operatorIdentityInfo) ? 1 : 0,
+          failureStage: isFormalOperatorIdentityRecord_(adopted.operatorIdentityInfo) ? null : 'entry_operator_declaration_conflict',
+          formalRecordPresent: isFormalOperatorIdentityRecord_(adopted.operatorIdentityInfo),
+          formalRecordPath: isFormalOperatorIdentityRecord_(adopted.operatorIdentityInfo) ? 'geoSignalsV1.trustSignals.operatorIdentityInfo' : null,
+          producerComplete: adopted.operatorIdentityProbe.observationComplete === true
+        };
+        geoSignalsV1.operatorIdentityObservationV1 = buildOperatorIdentityObservationV1_(
+          adopted.operatorIdentityInfo, adopted.operatorIdentityProbe,
+          { siteMode, candidates: [], observationLimited: false, discoveryComplete: false }
+        );
+      }
+    };
     // coverage は core DOM の後段補助観測。残予算が少なければ core response を
     // 守るために丸ごと skip し、partial core response を失敗扱いにはしない。
     if (lightBudget && getLightBudgetRemainingMs_(lightBudget, LIGHT_CORE_RESERVE_MS) < 1200) {
@@ -12647,6 +12707,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
         observedSubpageCount: 0,
         representativePages: []
       };
+      preserveObservedEntryDeclaration();
       return geoSignalsV1.coverageSignals;
     }
     if (!normalized.ok) {
@@ -12756,6 +12817,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
       pageCreated: !effectiveStaticCandidateSubpageObservation,
       subpageObservationMode: scopedPlaywrightSubpageObservation ? 'scopedPlaywright' : (htmlFetchOnlySubpageObservation ? 'htmlFetchOnly' : '')
     });
+    discoveryInProgress = true;
     const discovered = effectiveStaticCandidateSubpageObservation
       ? buildHtmlFetchOnlyStaticSubpageCandidates_(
           normalized.topUrl,
@@ -12769,6 +12831,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
           context: opts && opts.context,
           reuseBrowser: reusePageForDiscover || reuseContextForObserve
         });
+    discoveryInProgress = false;
     // Freshness article observation is deliberately separate from coverage-role
     // selection: media cards are not allowed to displace company/contact pages.
     await attachMediaFreshnessArticleDomSignalsLight_(geoSignalsV1, opts && opts.page, {
@@ -12889,7 +12952,8 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
       observeCount: selectedCandidates.length,
       subpageObservationMode: scopedPlaywrightSubpageObservation ? 'scopedPlaywright' : (htmlFetchOnlySubpageObservation ? 'htmlFetchOnly' : '')
     });
-    if (!selectedCandidates.length && !(discovered.operatorIdentitySelectionPlan && discovered.operatorIdentitySelectionPlan.selected.length)) {
+    if (!selectedCandidates.length && !(discovered.operatorIdentitySelectionPlan && discovered.operatorIdentitySelectionPlan.selected.length) &&
+        !(entryDeclarationOnly && entryDeclarationOnly.operatorIdentityInfo)) {
       attachContactDestination_(geoSignalsV1, await resolveContactDestinationLight_(normalized.origin, [], hasContactCandidate, {
         siteMode,
         sourceRunId: opts.sourceRunId, entryKey: opts.entryKey || normalized.topUrl,
@@ -13459,7 +13523,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
           const formalRecord = attachOperatorIdentityProbeProvenance_(normalizedOperatorIdentity, operatorCandidate);
           formalRecord.observationComplete = operatorIdentityProbe.observationComplete;
           if (operatorProbeSourceType === 'legal') legalOperatorInfo = formalRecord;
-          else operatorIdentityInfo = formalRecord;
+          operatorIdentityInfo = formalRecord;
         } else {
           operatorIdentityInfo = {
             observed: rawOperatorIdentity.observed === true,
@@ -13494,6 +13558,12 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
             extractionMethod: 'html_text',
             evidenceLabels: []
           };
+        }
+        if (operatorProbeSourceType === 'legal' && operatorPage && operatorPage.ok === true &&
+            operatorIdentityInfo && operatorIdentityInfo.hasOperatorInfo === false && operatorPage.finalUrl) {
+          operatorIdentityInfo.sourceUrl = String(operatorPage.finalUrl);
+          attachOperatorIdentityProbeProvenance_(operatorIdentityInfo, operatorCandidate,
+            { candidateSourceUrl: operatorIdentityInfo.sourceUrl });
         }
         if (!operatorIdentityPrimaryProbeAuditContext) {
           operatorIdentityPrimaryProbeAuditContext = buildOperatorIdentityProbeAuditContextV1_(
@@ -13548,7 +13618,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
               const fallbackFormalRecord = attachOperatorIdentityProbeProvenance_(normalizedFallbackIdentity, fallbackCandidate);
               fallbackFormalRecord.observationComplete = operatorIdentityProbe.observationComplete;
               if (fallbackSourceType === 'legal') legalOperatorInfo = fallbackFormalRecord;
-              else operatorIdentityInfo = fallbackFormalRecord;
+              operatorIdentityInfo = fallbackFormalRecord;
             } else {
               operatorIdentityInfo = {
                 observed: rawOperatorIdentity.observed === true,
@@ -13587,6 +13657,12 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
             operatorIdentityFallbackProbeAuditContext = buildOperatorIdentityProbeAuditContextV1_(
               fallbackCandidate, fallbackSourceType, null, null, null, opts
             );
+          }
+          if (fallbackSourceType === 'legal' && fallbackPage && fallbackPage.ok === true &&
+              operatorIdentityInfo && operatorIdentityInfo.hasOperatorInfo === false && fallbackPage.finalUrl) {
+            operatorIdentityInfo.sourceUrl = String(fallbackPage.finalUrl);
+            attachOperatorIdentityProbeProvenance_(operatorIdentityInfo, fallbackCandidate,
+              { candidateSourceUrl: operatorIdentityInfo.sourceUrl });
           }
         }
         // Operator identity has its own bounded traversal budget. A landing
@@ -13746,28 +13822,10 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
     } else {
       operatorIdentityCandidateNoCandidateReason = 'existing_operator_identity_record';
     }
-    // Reuse this run's already-read entry HTML; no new page or fetch budget.
-    const declaration = geoSignalsV1.entryOperatorDeclarationV1;
-    const declarationEvidence = declaration && declaration.identityEvidenceV1;
-    if (declaration && declaration.observed === true && declaration.observationComplete === true && declarationEvidence &&
-        declarationEvidence.sourceRunId === opts.sourceRunId && declarationEvidence.entryKey === normalized.topUrl &&
-        normalizeDiscoverTopUrl(opts.entryKey).topUrl === normalized.topUrl && declaration.sourceUrl === normalized.topUrl) {
-      const declaredIdentity = normalizeOperatorIdentityInfo_(declaration, 'company_profile', {relationEvidence:declarationEvidence});
-      if (declaration.conflict === true || (declaredIdentity &&
-          [operatorIdentityInfo,legalOperatorInfo].some(info => info &&
-            (info.conflict === true || operatorIdentityFieldsConflict_(info, declaredIdentity))))) {
-        operatorIdentityInfo = Object.assign({}, operatorIdentityInfo || declaration, {hasOperatorInfo:false,conflict:true});
-        if (legalOperatorInfo) legalOperatorInfo = Object.assign({}, legalOperatorInfo, {hasOperatorInfo:false,conflict:true});
-        operatorIdentityProbe.reason = 'entry_operator_declaration_conflict';
-      } else if (declaredIdentity && !isFormalOperatorIdentityRecord_(operatorIdentityInfo)) {
-        operatorIdentityInfo = attachOperatorIdentityProbeProvenance_(declaredIdentity, {url:normalized.topUrl,
-          source:'entry_introduction',operatorRelationSourceOrigin:normalized.origin});
-        operatorIdentityProbe.observationComplete = true;
-        operatorIdentityProbe.sourceUrl = normalized.topUrl;
-        operatorIdentityProbe.sourceType = 'company_profile';
-        operatorIdentityProbe.reason = 'entry_operator_declaration_observed';
-      }
-    }
+    ({ operatorIdentityInfo, legalOperatorInfo, operatorIdentityProbe } = applyObservedEntryOperatorDeclarationV1_(
+      geoSignalsV1.entryOperatorDeclarationV1, opts, normalized,
+      { operatorIdentityInfo, legalOperatorInfo, operatorIdentityProbe }
+    ));
     // Keep a completed, non-positive profile observation tied to the exact
     // entry/run and the directly linked corporate origin. Never promote it.
     if (selectedOperatorIdentityCandidate && selectedOperatorIdentityCandidate.unconfirmedFooterProfileCandidate === true &&
@@ -14215,6 +14273,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
     return coverageSignals;
   } catch (e) {
     logPayload.reason = String(e && (e.message || e) || 'coverage_integration_failed').slice(0, 160);
+    if (discoveryInProgress) preserveObservedEntryDeclaration();
     emitHeavySiteAudit('attach_error', {
       error: logPayload.reason
     });
@@ -30851,6 +30910,7 @@ module.exports.__lightBudgetTestHooks = {
   normalizeOperatorIdentityInfo_,
   isFormalOperatorIdentityRecord_,
   attachOperatorIdentityProbeProvenance_,
+  applyObservedEntryOperatorDeclarationV1_,
   buildOperatorIdentityObservationV1_,
   isGenericRepresentativeRouteCandidate_,
   addGenericRepresentativeRouteCandidatesFromLinks_,
