@@ -158,3 +158,49 @@ assert.equal(contactPhoneCompact.contactSignals.hasPhone,true);
 assert.equal(contactPhoneCompact.contactSignals.telephone,'03-1234-5678');
 assert.equal(h.pickBestContactSignals_([h.compactSubpageJsonLdObservation_(contactPage)],{}),null,'本文一件の陰性だけで全体を完了にしない');
 console.log('contact compact completion preservation: PASS');
+
+// フォームの有無と電話確認は別。本文の明示的問い合わせ候補だけを既存取得結果で閉じる。
+const contactEntryHtml=html.replace('</body>','<a href="/contact/">お問い合わせ</a><a href="/contact/#form">お問い合わせ</a><a href="/concerned_supporter/">当事者・支援者の方</a><a href="/consultation/">相談先を探す</a></body>');
+const contactEntryScan=h.extractContactSignalsFromHtml_(contactEntryHtml,entry,200,{currentEntryScope:true});
+assert.deepEqual(contactEntryScan.contactCandidates.urls,[origin+'/contact']);
+assert.equal(contactEntryScan.contactCandidates.complete,true);
+function explicitScope(){const s=JSON.parse(JSON.stringify(entryScope));s.entry.contactCandidates=JSON.parse(JSON.stringify(contactEntryScan.contactCandidates));s.navigation.kinds.contact.matchedCount=13;s.destination={hasContactDestination:true};s.pagesIdentity={sourceRunId:run,entryKey:entry};return s;}
+const scannedPage={url:origin+'/contact/',finalUrl:origin+'/contact/',status:200,ok:true,contactSignals:{hasPhone:false,telephone:null,observationComplete:true}};
+const completed=h.pickBestContactSignals_([scannedPage],explicitScope());
+assert.equal(completed.hasPhone,false);assert.equal(completed.observationComplete,true);assert.equal(completed.scope,'entry_explicit_contact_pages');
+for(const change of [s=>s.entry.complete=false,s=>s.entry.sourceRunId='old',s=>s.entry.url=origin+'/other/',s=>s.pagesIdentity.sourceRunId='old',s=>s.pagesIdentity.entryKey=origin+'/other/',s=>s.entry.contactCandidates.complete=false,s=>s.entry.contactCandidates.urls=[],s=>s.positivePhone=true,s=>s.structuredPhoneAbsent=false]){const s=explicitScope();change(s);assert.equal(h.pickBestContactSignals_([scannedPage],s),null);}
+for(const patch of [{ok:false,status:500},{status:403},{finalUrl:origin+'/different/'},{finalUrl:'https://other.invalid/contact/'},{url:origin+'/contact/?x=1'},{sourceRunId:'old'},{entryKey:origin+'/other/'},{contactSignals:{hasPhone:false,observationComplete:false}}])assert.equal(h.pickBestContactSignals_([{...scannedPage,...patch}],explicitScope()),null);
+assert.equal(h.pickBestContactSignals_([],explicitScope()),null);
+assert.equal(h.pickBestContactSignals_([scannedPage,scannedPage],explicitScope()),null,'曖昧な重複観測を採用しない');
+for(const href of ['https://external.invalid/contact/','/contact/?form=a','javascript:void(0)']){
+ const scan=h.extractContactSignalsFromHtml_(html.replace('</body>',`<a href="${href}">お問い合わせ</a></body>`),entry,200,{currentEntryScope:true});assert.equal(scan.contactCandidates.complete,false,href);
+}
+const noAddressEvidence=explicitScope();noAddressEvidence.structuredAddressAbsent=false;noAddressEvidence.positiveAddress=true;
+assert.equal(h.pickBestContactSignals_([scannedPage],noAddressEvidence).hasAddress,undefined,'電話完了から住所陰性を作らない');
+assert.equal(h.pickBestContactSignals_([{...scannedPage,contactSignals:{hasPhone:true,telephone:'03-1234-5678',observationComplete:true}}],explicitScope()).hasPhone,true,'既存陽性を維持');
+console.log('explicit contact phone closure: PASS');
+
+const entryPositive=explicitScope();entryPositive.entry.hasPhone=true;entryPositive.entry.telephone='03-1234-5678';entryPositive.entry.contactCandidates.complete=false;
+assert.equal(h.pickBestContactSignals_([],entryPositive).hasPhone,true,'同entry/runの新しい正電話は候補閉包に依存しない');
+for(const mutate of [s=>s.entry.sourceRunId='old',s=>s.entry.url=origin+'/other/',s=>s.entry.complete=false]){const x=JSON.parse(JSON.stringify(entryPositive));mutate(x);assert.equal(h.pickBestContactSignals_([],x),null);}
+
+const sameEntryScan=h.extractContactSignalsFromHtml_(html.replace('</body>','<a href="#contact">お問い合わせ</a><section id="contact">メールでお問い合わせください</section></body>'),entry,200,{currentEntryScope:true});
+assert.equal(sameEntryScan.contactCandidates.sameEntryCount,1);assert.deepEqual(sameEntryScan.contactCandidates.urls,[]);
+const sameEntryScope=explicitScope();sameEntryScope.entry.contactCandidates=sameEntryScan.contactCandidates;
+assert.equal(h.pickBestContactSignals_([],sameEntryScope).hasPhone,false,'同entryの問い合わせ本文は再取得しない');
+const noLink=explicitScope();noLink.entry.contactCandidates={urls:[],sameEntryCount:0,complete:true};assert.equal(h.pickBestContactSignals_([],noLink),null,'候補ゼロを自己完了にしない');
+for(const patch of [{sourceRunId:'old'},{entryKey:origin+'/other/'}])assert.equal(h.pickBestContactSignals_([{...scannedPage,...patch,contactSignals:{hasPhone:true,telephone:'03-1234-5678',observationComplete:true}}],explicitScope()),null,'陽性でも別run/entryを採用しない');
+console.log('same-entry contact closure and stale positive rejection: PASS');
+
+for(const markup of ['<a href="/form/"><img alt="お問い合わせ"/></a>','<a href="/form/" aria-label="お問い合わせ">こちら</a>','<a href="/form/" title="お問い合わせ">詳細</a>'])assert.deepEqual(h.extractContactSignalsFromHtml_(html.replace('</body>',markup+'</body>'),entry,200,{currentEntryScope:true}).contactCandidates.urls,[origin+'/form']);
+const externalBase=h.extractContactSignalsFromHtml_(html.replace('<title>','<base href="https://external.invalid/"><title>').replace('</body>','<a href="contact/">お問い合わせ</a></body>'),entry,200,{currentEntryScope:true});assert.equal(externalBase.contactCandidates.complete,false);
+if(process.env.CONTACT_EXPLICIT_SCOPE_OUTPUT)require('node:fs').writeFileSync(process.env.CONTACT_EXPLICIT_SCOPE_OUTPUT,JSON.stringify({evidenceType:'offline_fixture_explicit_contact_scope',sourceRunId:run,entryUrl:entry,geoSignalsV1:{trustSignals:{hasPhone:completed.hasPhone,hasTelephone:false,telephone:null,telephoneObserved:true,telephoneSource:completed.source,contactSignals:completed}}},null,2));
+console.log('contact label and base URL boundary: PASS');
+
+const capped=explicitScope();capped.entry.contactCandidates.urls=Array.from({length:6},(_,i)=>origin+'/contact/'+i);capped.navigation.kinds.contact.matchedCount=0;capped.destination=dest;assert.equal(h.pickBestContactSignals_([],capped),null,'候補上限超過を旧不存在判定へ逃がさない');
+
+for(const mutate of [s=>s.structuredIdentity.sourceRunId='old',s=>s.structuredIdentity.entryKey=origin+'/other/',s=>s.navigation.sourceRunId='old',s=>s.navigation.entryKey=origin+'/other/']){const x=explicitScope();mutate(x);assert.equal(h.pickBestContactSignals_([scannedPage],x),null,'補助根拠も同run/entryのみ');}
+
+for(const patch of [{status:500},{ok:false},{errorStage:'fetch'},{url:'https://other.invalid/contact/',finalUrl:'https://other.invalid/contact/'},{finalUrl:'https://other.invalid/contact/'},{url:origin.replace('https://','https://user:pass@')+'/contact/'},{finalUrl:origin.replace('https://','https://user:pass@')+'/contact/'}]){const page={...scannedPage,...patch,contactSignals:{hasPhone:true,telephone:'03-1234-5678',observationComplete:true}};assert.equal(h.pickBestContactSignals_([page],explicitScope()),null,'陽性でも取得失敗・別origin・資格情報を採用しない');assert.equal(h.pickBestContactSignals_([page],{}).hasPhone,true,'scopeなし既存陽性契約は維持');}
+assert.equal(h.pickBestContactSignals_([{...scannedPage,finalUrl:origin+'/contact-form/',contactSignals:{hasPhone:true,telephone:'03-1234-5678',observationComplete:true}}],explicitScope()).hasPhone,true,'同origin内の正当なリダイレクト陽性は維持');
+console.log('positive scoped page identity boundary: PASS');
