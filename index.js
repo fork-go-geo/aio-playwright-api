@@ -8929,6 +8929,7 @@ function compactSubpageJsonLdObservation_(page) {
     sampledText: normalizeSubpageJsonLdText(String(page && page.sampledText || '').slice(0, 500)),
     articleSignals: page && page.articleSignals && typeof page.articleSignals === 'object' ? page.articleSignals : null,
     contactSignals: page && page.contactSignals && typeof page.contactSignals === 'object' ? {
+      observationComplete: page.ok === true && page.contactSignals.observationComplete === true,
       hasPhone: page.contactSignals.hasPhone === true,
       telephone: normalizeSubpageJsonLdText(page.contactSignals.telephone).slice(0, 60)
     } : null,

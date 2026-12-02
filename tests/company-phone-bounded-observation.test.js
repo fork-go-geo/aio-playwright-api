@@ -140,3 +140,21 @@ if(process.env.CONTACT_DOM_BROWSER === '1') (async()=>{
  console.log('current entry non-content DOM boundary: PASS');
  } finally {await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
+// 取得済み連絡先本文の完了根拠をcompactで失わない。完了と「電話あり」は別の値。
+const contactPage=h.parseSubpageJsonLdLightHtml(origin+'/contact/',origin+'/contact/',200,html,'corporate');
+assert.equal(contactPage.contactSignals.hasPhone,false);
+assert.equal(contactPage.contactSignals.observationComplete,true);
+assert.equal(h.compactSubpageJsonLdObservation_(contactPage).contactSignals.observationComplete,true,'電話なしの完了根拠も保持');
+for (const patch of [
+ {ok:false},
+ {contactSignals:{hasPhone:false,telephone:null,observationComplete:false}},
+ {contactSignals:{hasPhone:false,telephone:null}}
+]) assert.equal(h.compactSubpageJsonLdObservation_({...contactPage,...patch}).contactSignals.observationComplete,false,'未取得・未完了・旧形式は完了にしない');
+const contactPhonePage=h.parseSubpageJsonLdLightHtml(origin+'/contact/',origin+'/contact/',200,html.replace('</body>','<a href="tel:03-1234-5678">電話</a></body>'),'corporate');
+const contactPhoneCompact=h.compactSubpageJsonLdObservation_(contactPhonePage);
+assert.equal(contactPhoneCompact.contactSignals.observationComplete,true);
+assert.equal(contactPhoneCompact.contactSignals.hasPhone,true);
+assert.equal(contactPhoneCompact.contactSignals.telephone,'03-1234-5678');
+assert.equal(h.pickBestContactSignals_([h.compactSubpageJsonLdObservation_(contactPage)],{}),null,'本文一件の陰性だけで全体を完了にしない');
+console.log('contact compact completion preservation: PASS');
