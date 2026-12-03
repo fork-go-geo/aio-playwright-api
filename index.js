@@ -4224,6 +4224,8 @@ function extractLegalOperatorInfoFromHtml_(html, sourceUrl, meta = {}) {
       // contains a telephone-related word.
       if (/^電話番号(?:\s*[（(](?:代表|お問い合わせ|連絡先)[）)])?$/i.test(text)) return '電話番号';
       if (/^電話$/i.test(compact)) return '電話';
+      const freeCallLabel = text.match(/^(フリーダイヤル|フリーコール)(?=\s*[：:]|$)/);
+      if (freeCallLabel) return freeCallLabel[1];
       if (/^tel(?:\s*[（(](?:代表|お問い合わせ|連絡先)[）)])?$/i.test(text)) return text;
       if (/^連絡先$/i.test(text)) return '連絡先';
       if (kind === 'operator' && /^(?:会社名|社名)$/.test(text)) return text;
@@ -4497,7 +4499,7 @@ function extractLegalOperatorInfoFromHtml_(html, sourceUrl, meta = {}) {
       });
     }
     const address = labelledAddress.value ? labelledAddress : officeAddress;
-    const directTelephone = labelValueFromText(/電話番号|電話|TEL(?:\s*[（(](?:代表|お問い合わせ|連絡先)[）)])?|Tel|連絡先|お客様相談室/i, 'telephone');
+    const directTelephone = labelValueFromText(/フリーダイヤル|フリーコール|電話番号|電話|TEL(?:\s*[（(](?:代表|お問い合わせ|連絡先)[）)])?|Tel|連絡先|お客様相談室/i, 'telephone');
     const structuredTelephone = telephoneFromStructuredAddressValue();
     const telephone = directTelephone.value
       ? directTelephone
@@ -4824,13 +4826,13 @@ function buildOperatorIdentityFieldExtractionAuditV1_(html, meta = {}, identity)
   const fieldTokens = {
     companyName: /(?:名|社|法人|団体|組織|事業者|商号|運営|販売)/,
     address: /(?:本社|所在地|住所)/,
-    telephone: /(?:電話|tel|連絡|相談)/i
+    telephone: /(?:電話|tel|連絡|相談|フリーダイヤル|フリーコール)/i
   };
   const labelMatches = (field, label) => {
     const raw = normalize(label), compact = normalizeLabel(label);
     if (field === 'companyName') return /事業者名/.test(compact) || /販売業者/.test(compact) || /運営会社/.test(compact) || /^(?:名称|会社名称|会社商号|商号)$/i.test(compact) || /^(?:会社名|社名)$/.test(raw);
     if (field === 'address') return /本社所在地/.test(compact) || /^本社事務所$/.test(compact) || /^本社(?:\s*[（(](?:所在地|事務所)[）)])?$/i.test(raw) || /所在地/.test(compact) || /住所/.test(compact);
-    return /^電話番号(?:\s*[（(](?:代表|お問い合わせ|連絡先)[）)])?$/i.test(raw) || /^電話$/i.test(compact) || /^tel(?:\s*[（(](?:代表|お問い合わせ|連絡先)[）)])?$/i.test(raw) || /^連絡先$/i.test(raw) || /お客様相談室/.test(compact);
+    return /^(?:フリーダイヤル|フリーコール)$/.test(raw) || /^電話番号(?:\s*[（(](?:代表|お問い合わせ|連絡先)[）)])?$/i.test(raw) || /^電話$/i.test(compact) || /^tel(?:\s*[（(](?:代表|お問い合わせ|連絡先)[）)])?$/i.test(raw) || /^連絡先$/i.test(raw) || /お客様相談室/.test(compact);
   };
   const add = (field, sourceType, rawLabel, value, extra = {}) => {
     const state = fields[field];

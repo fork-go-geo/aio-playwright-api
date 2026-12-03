@@ -88,3 +88,20 @@ assert.strictEqual(missingParity.hasTelephone, true);
 assert.strictEqual(missingParity.hasOperatorInfo, false);
 
 console.log(JSON.stringify({ pass: true, cases: 20, bounded: Object.values(complete.operatorIdentityFieldExtractionAuditV1.fields).every(item => item.candidates.length <= 5) }));
+
+// 料金種別を示す明示的な電話欄も、既存の電話値検証に接続する。
+for (const label of ['フリーダイヤル', 'フリーコール']) {
+  for (const body of [`<table><tr><th>${label}</th><td>0120-562-034</td></tr></table>`, `<dl><dt>${label}</dt><dd>0800-123-4567</dd></dl>`, `<p>${label}：0120-562-034</p>`]) {
+    const info = extract(body);
+    assert.equal(info.hasTelephone,true,label);
+    assert.equal(field(info,'telephone').accepted,true,label+' audit');
+    assert.equal(field(info,'telephone').acceptedLabel,label);
+  }
+  for (const suffix of ['受付時間','のご案内','変更のお知らせ']) {
+    const info = extract(`<table><tr><th>${label}${suffix}</th><td>0120-562-034</td></tr></table>`);
+    assert.equal(info.hasTelephone,false,'説明文を電話ラベルへ昇格しない');
+  }
+  assert.equal(extract(`<dl><dt>${label}</dt><dd>123</dd></dl>`).hasTelephone,false,'番号の妥当性条件を維持');
+}
+
+console.log('電話項目名の追加14ケース: PASS');
