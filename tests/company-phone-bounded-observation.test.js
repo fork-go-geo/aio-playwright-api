@@ -125,7 +125,9 @@ if(process.env.CONTACT_DOM_BROWSER === '1') (async()=>{
   assert.equal(fact.legacyComplete,false,'通知hostのある旧scopeは緩和しない');
  }
  await page.evaluate(()=>delete document.readyState);
- assert.match(source,/complete: isCoverageObservationV2StableDocumentState_\(entryDom.readyState\) && entryDom.complete && scanned.observationComplete/);
+ assert.match(source,/const entryScopeComplete = isCoverageObservationV2StableDocumentState_\(entryDom.readyState\) && entryDom.complete && \(!lightBudget \|\| getLightBudgetRemainingMs_\(lightBudget, LIGHT_CORE_RESERVE_MS\) > 0\)/);
+ assert.match(source,/complete: entryScopeComplete && scanned.observationComplete/);
+ assert.match(source,/addressComplete: entryScopeComplete && scanned.addressObservationComplete/);
 
  for(const content of ['<div role="alert" aria-live="assertive">電話 03-1234-5678</div>','<div role="alert" aria-live="assertive"><img src="data:,"/></div>','<slot></slot>','<canvas></canvas>','<div> </div>']){
   await page.evaluate(content=>document.querySelector('fixture-notification').shadowRoot.innerHTML=content,content);
@@ -204,3 +206,74 @@ for(const mutate of [s=>s.structuredIdentity.sourceRunId='old',s=>s.structuredId
 for(const patch of [{status:500},{ok:false},{errorStage:'fetch'},{url:'https://other.invalid/contact/',finalUrl:'https://other.invalid/contact/'},{finalUrl:'https://other.invalid/contact/'},{url:origin.replace('https://','https://user:pass@')+'/contact/'},{finalUrl:origin.replace('https://','https://user:pass@')+'/contact/'}]){const page={...scannedPage,...patch,contactSignals:{hasPhone:true,telephone:'03-1234-5678',observationComplete:true}};assert.equal(h.pickBestContactSignals_([page],explicitScope()),null,'陽性でも取得失敗・別origin・資格情報を採用しない');assert.equal(h.pickBestContactSignals_([page],{}).hasPhone,true,'scopeなし既存陽性契約は維持');}
 assert.equal(h.pickBestContactSignals_([{...scannedPage,finalUrl:origin+'/contact-form/',contactSignals:{hasPhone:true,telephone:'03-1234-5678',observationComplete:true}}],explicitScope()).hasPhone,true,'同origin内の正当なリダイレクト陽性は維持');
 console.log('positive scoped page identity boundary: PASS');
+
+
+// 電話陽性でも、同entry/runの住所観測完了を失わない。
+const addressPositiveEntry=JSON.parse(JSON.stringify(entryScope));
+Object.assign(addressPositiveEntry.entry,{hasPhone:true,telephone:'03-1234-5678'});
+const addressPositivePage={url:origin+'/contact/',finalUrl:origin+'/contact/',status:200,ok:true,sourceRunId:run,entryKey:entry,contactSignals:{hasPhone:true,telephone:'03-1234-5678',observationComplete:true}};
+for(const ps of [[],[addressPositivePage]]) {
+ const actual=h.pickBestContactSignals_(ps,addressPositiveEntry);
+ assert.equal(actual.hasPhone,true);assert.equal(actual.telephone,'03-1234-5678');
+ assert.equal(actual.hasAddress,false);assert.equal(actual.addressObserved,true);
+ assert.equal(actual.addressSource,'bounded_current_entry_contact_observation_v1');
+}
+const addressRefutations=[
+ s=>s.entry.complete=false,s=>s.entry.sourceRunId='old-run',s=>s.entry.url=origin+'/other/',
+ s=>s.entry.scope='other',s=>s.entry.addressAbsent=false,s=>s.positiveAddress=true,
+ s=>s.structuredAddressAbsent=false,s=>s.structuredIdentity.sourceRunId='old-run',
+ s=>s.structuredIdentity.entryKey=origin+'/other/',s=>s.navigation.sourceRunId='old-run',
+ s=>s.navigation.entryKey=origin+'/other/'
+];
+for(const change of addressRefutations) for(const ps of [[],[addressPositivePage]]) {
+ const s=JSON.parse(JSON.stringify(addressPositiveEntry));change(s);
+ const actual=h.pickBestContactSignals_(ps,s);
+ assert.ok(!actual || actual.hasAddress===undefined,'住所陽性・未完了・旧run・別entryを住所欠落にしない');
+}
+assert.equal(h.pickBestContactSignals_([addressPositivePage],{}).hasAddress,undefined,'scopeなし既存電話経路に住所陰性を追加しない');
+assert.equal(h.pickBestContactSignals_([],entryScope).hasAddress,false,'既存の電話陰性・住所陰性を維持');
+console.log('positive phone and independent current-entry address: PASS');
+
+
+// 法人番号等の長い連番の途中を電話として採用しない。
+for(const number of ['4010001027327','４０１０００１０２７３２７','903123456780','031234567890','90120-123-4567']) {
+ const r=entryScan('<p>法人番号：'+number+'</p>');
+ assert.equal(r.hasPhone,false,number);assert.equal(r.telephone,null,number);
+ assert.equal(r.observationComplete,true,number+'は電話候補にも残さない');
+ const s=JSON.parse(JSON.stringify(entryScope));Object.assign(s.entry,{hasPhone:r.hasPhone,telephone:r.telephone,complete:r.observationComplete,addressAbsent:r.addressAbsent});
+ assert.equal(h.pickBestContactSignals_([],s).hasPhone,false,'本文・構造化・問い合わせ確認が完了した範囲の電話不在を維持');
+}
+for(const phone of ['0312345678','09012345678','03-1234-5678','0120-123-456','０３-１２３４-５６７８']) {
+ const r=entryScan('<p>電話：'+phone+'</p>');assert.equal(r.hasPhone,true,phone);assert.equal(r.observationComplete,true,phone);
+}
+assert.equal(entryScan('<a href="tel:0312345678">お問い合わせ</a>').hasPhone,true);
+for(const value of ['電話番号は窓口をご確認ください','Phone +441234567890','TEL 03(1234)5678','電話：０３－１２３４－５６７８'])assert.equal(entryScan('<p>'+value+'</p>').observationComplete,false,'未対応の電話表記は不存在に変えない');
+console.log('phone numeric boundary and bounded absence: PASS');
+
+
+// 住所の本文確認完了は、未完了の電話情報とは独立して保存する。
+const phoneMentionScan=entryScan('<p>電話サポートをご案内します。</p>');
+assert.equal(phoneMentionScan.hasPhone,false);assert.equal(phoneMentionScan.observationComplete,false);
+assert.equal(phoneMentionScan.addressObservationComplete,true);assert.equal(phoneMentionScan.addressAbsent,true);
+const addressOnlyScope=JSON.parse(JSON.stringify(entryScope));
+Object.assign(addressOnlyScope.entry,{complete:false,addressComplete:true,hasPhone:false,telephone:null});
+addressOnlyScope.structuredPhoneAbsent=false;
+const addressOnly=h.pickBestContactSignals_([],addressOnlyScope);
+assert.equal(addressOnly.hasAddress,false);assert.equal(addressOnly.addressObserved,true);
+assert.equal(addressOnly.hasPhone,undefined);assert.equal(addressOnly.telephone,undefined);
+for(const mutate of [s=>s.entry.addressComplete=false,s=>s.entry.sourceRunId='old',s=>s.entry.url=origin+'/other/',s=>s.structuredIdentity.sourceRunId='old',s=>s.structuredIdentity.entryKey=origin+'/other/',s=>s.navigation.sourceRunId='old',s=>s.positiveAddress=true,s=>s.entry.addressAbsent=false,s=>s.structuredAddressAbsent=false]) {
+ const s=JSON.parse(JSON.stringify(addressOnlyScope));mutate(s);assert.equal(h.pickBestContactSignals_([],s),null,'別run・別path・不完全・陽性住所は陰性にしない');
+}
+for(const body of ['<iframe src="/content"></iframe>','<template shadowrootmode="open"><p>本文</p></template>'])assert.equal(entryScan(body).addressObservationComplete,false);
+const thinAddress=h.extractContactSignalsFromHtml_('<html><title>Loading</title><body>準備中</body></html>',entry,200,{currentEntryScope:true});assert.equal(thinAddress.addressObservationComplete,false);
+assert.equal(entryScan('<p>所在地はこちら</p>').addressAbsent,false);
+assert.equal(entryScan('<p>東京都新宿区西新宿1-1</p>').addressAbsent,false);
+if(process.env.PCA_CONTACT_FIXTURE_ROOT) {
+ const fs=require('node:fs'),p=process.env.PCA_CONTACT_FIXTURE_ROOT;
+ const source=fs.readFileSync(p+'/entry.html','utf8').replace('<div id="header"></div>',fs.readFileSync(p+'/header.html','utf8')).replace('<div id="footer"></div>',fs.readFileSync(p+'/footer.html','utf8'));
+ const scan=h.extractContactSignalsFromHtml_(source,entry,200,{currentEntryScope:true});
+ assert.equal(scan.hasPhone,false);assert.equal(scan.observationComplete,false);assert.equal(scan.addressObservationComplete,true);assert.equal(scan.addressAbsent,true);
+ const s=JSON.parse(JSON.stringify(entryScope));Object.assign(s.entry,{complete:scan.observationComplete,addressComplete:scan.addressObservationComplete,addressAbsent:scan.addressAbsent,hasPhone:scan.hasPhone,telephone:scan.telephone,contactCandidates:scan.contactCandidates});
+ const actual=h.pickBestContactSignals_([],s);assert.equal(actual.hasAddress,false);assert.equal(actual.hasPhone,undefined);
+}
+console.log('independent address completion and pending phone: PASS');

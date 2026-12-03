@@ -111,3 +111,16 @@ assert.strictEqual(hooks.selectOperatorCompanyProfileHubLink_(
 ), null);
 
 console.log('operator identity second-page probe fixtures: PASS');
+
+// A card's unique heading is the hub label; descriptive prose is not the label.
+assert.deepStrictEqual(hooks.collectExplicitCompanyProfileHubLinksFromHtml_(
+ '<main><a href="/company/"><h2>会社情報</h2><p>概要・沿革・拠点情報をご案内します</p></a></main>',landingUrl),
+ [{url:'https://fixture.example.test/company/',label:'会社情報',source:'explicit_company_profile_hub_link'}]);
+for(const html of [
+ '<a href="/company/"><h2>会社情報</h2><h3>他社</h3></a>',
+ '<a href="/company/" hidden><h2>会社情報</h2><p>説明</p></a>',
+ '<a href="/company/"><h2 aria-hidden="true">会社情報</h2><p>説明</p></a>',
+ '<a href="https://other.example.test/company/"><h2>会社情報</h2><p>説明</p></a>',
+ '<a href="/products/"><h2>会社情報</h2><p>説明</p></a>',
+ '<a href="/company/"><p>会社情報を紹介します</p></a>'
+]) assert.deepStrictEqual(hooks.collectExplicitCompanyProfileHubLinksFromHtml_(html,landingUrl),[]);

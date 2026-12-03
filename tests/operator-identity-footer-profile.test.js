@@ -19,6 +19,20 @@ assert.equal(candidates.length,1);assert.equal(candidates[0].officialExternalOpe
 assert.equal(h.buildObservedCompanyProfileRelationEvidenceV1_(candidates[0],{ok:true},{hasCompanyName:true,hasAddress:true},'saas'),null);
 for(const patch of [{footerBrandLogo:false},{sourceEntryUrl:'https://other.fixture.invalid/'},{href:'https://operator.fixture.invalid/product'},{href:'http://operator.fixture.invalid/'},{text:''}])assert.equal(h.collectOfficialExternalOperatorProfileCandidates_({footerLinks:[{...logo,...patch}]},origin).length,0);
 assert.equal(h.collectOfficialExternalOperatorProfileCandidates_({footerLinks:[logo,{...logo,href:'https://second.fixture.invalid/'}]},origin).length,0);
+// Corporate navigation is a discovery witness, never a formal relation.
+const corporateLink={href:company,visible:true,text:'会社情報・採用・IR',sourceEntryUrl:entry};
+const corporatePair=[{...corporateLink,navigationScope:true,footerScope:false},{...corporateLink,navigationScope:false,footerScope:true}];
+const corporate=h.collectOfficialExternalOperatorProfileCandidates_({allLinks:corporatePair},origin);
+assert.equal(corporate.length,1);assert.equal(corporate[0].unconfirmedFooterProfileCandidate,true);
+assert.equal(corporate[0].officialExternalOperatorProfile,undefined);
+assert.equal(h.buildObservedCompanyProfileRelationEvidenceV1_(corporate[0],{ok:true},{hasCompanyName:true,hasAddress:true},'saas'),null);
+for(const pair of [corporatePair.map(x=>({...x,visible:false})),corporatePair.slice(0,1),corporatePair.slice(1),corporatePair.map(x=>({...x,footerScope:true})),
+ corporatePair.map(x=>({...x,text:'企業様のお悩み解決集'})),corporatePair.map(x=>({...x,href:company+'product/'})),
+ corporatePair.map(x=>({...x,href:'http://operator.fixture.invalid/'})),corporatePair.map(x=>({...x,sourceEntryUrl:'https://other.fixture.invalid/'})),
+ [corporatePair[0],{...corporatePair[1],sourceEntryUrl:origin+'/other'}],
+ corporatePair.concat(corporatePair.map(x=>({...x,href:'https://second.fixture.invalid/'})))]){
+ assert.equal(h.collectOfficialExternalOperatorProfileCandidates_({allLinks:pair},origin).length,0);
+}
 (async()=>{
  for(const kind of ['normal','failed_landing','failed_detail','wrong_entry','missing_run','wrong_detail_origin','header_normal','header_wrong_company','header_failed_detail','header_wrong_entry','header_missing_run','header_width','header_width_wrong_company']){
   const sourceEntry=kind.endsWith('wrong_entry')?origin+'/other':entry;

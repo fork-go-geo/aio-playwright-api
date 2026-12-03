@@ -43,6 +43,16 @@ const hooks = require('../index.js').__lightBudgetTestHooks;
     ['https://policy-fixture.invalid/', 'https://youtube.example.invalid/channel', 'https://social.example.invalid/account', 'https://external.example.invalid/']
       .forEach(url => assert.strictEqual(links.footerLinks.some(item => item.href === url), false, `${url} must not be admitted as a compact operator group link`));
 
+    const entry='https://service-fixture.invalid/product';
+    await page.route('**/*',route=>route.fulfill({status:200,contentType:'text/html',body:'<main>fixture</main>'}));
+    await page.goto(entry);
+    for (const hidden of [false,true]) {
+      await page.setContent(`<header ${hidden?'hidden':''}><a href="https://corporate-fixture.invalid/">会社情報・採用・IR</a></header><div class="footer" ${hidden?'hidden':''}><a href="https://corporate-fixture.invalid/">会社情報・採用・IR</a></div>`);
+      const pair=await hooks.collectDiscoverLinksFromPage(page);
+      const selected=hooks.collectOfficialExternalOperatorProfileCandidates_(pair,'https://service-fixture.invalid');
+      assert.strictEqual(selected.length,hidden?0:1);
+      if(!hidden)assert.strictEqual(selected[0].officialExternalOperatorProfile,undefined);
+    }
     console.log(JSON.stringify({
       pass: true,
       fixture: 'operator_identity_compact_footer_group',
