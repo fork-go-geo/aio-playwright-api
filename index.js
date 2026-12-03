@@ -12216,6 +12216,48 @@ function isFormalOperatorIdentityRecord_(info) {
 
 function attachOperatorIdentityProbeProvenance_(identity, candidate, opts = {}) {
   if (!identity || typeof identity !== 'object') return identity;
+  // Preserve only the completed fetch chain of a negative profile observation.
+  // This is provenance, not an operating-company relation or a new fetch path.
+  if (opts.completedProbePath) {
+    try {
+      const pages = opts.completedProbePath;
+      const entry = new URL(String(opts.entryKey || ''));
+      const selected = new URL(String(candidate && candidate.url || ''));
+      const run = String(opts.sourceRunId || '');
+      if (!run || !Array.isArray(pages) || pages.length < 1 || pages.length > 3 ||
+          candidate.operatorIdentityAllowExplicitExternalCompanyRedirect !== true ||
+          entry.protocol !== 'https:' || selected.protocol !== 'https:' || entry.origin !== selected.origin ||
+          identity.sourceType !== 'company_profile' || identity.hasOperatorInfo !== false ||
+          identity.observed !== true || identity.observationComplete !== true || identity.conflict === true ||
+          !normalizeSubpageJsonLdText(identity.companyName) || !normalizeSubpageJsonLdText(identity.address)) return identity;
+      const observed = pages[pages.length - 1] && pages[pages.length - 1].operatorIdentityInfo;
+      if (!observed || observed.observed !== true || observed.conflict === true || observed.scope !== 'company_profile_page' ||
+          normalizeSubpageJsonLdText(observed.companyName || observed.operatorName) !== normalizeSubpageJsonLdText(identity.companyName) ||
+          normalizeSubpageJsonLdText(observed.address) !== normalizeSubpageJsonLdText(identity.address)) return identity;
+      const urls = pages.map(page => new URL(String(page && (page.finalUrl || page.url) || '')));
+      if (pages.some((page, i) => !page || page.ok !== true || urls[i].protocol !== 'https:' || urls[i].username || urls[i].password ||
+          (page.operatorIdentityInfo && page.operatorIdentityInfo.conflict === true) ||
+          operatorIdentityFieldsConflict_(page.operatorIdentityInfo, observed)) ||
+          selected.username || selected.password || entry.username || entry.password ||
+          discoverSubpageCandidateKey(pages[0].url) !== discoverSubpageCandidateKey(selected.href) ||
+          urls[0].origin === entry.origin || urls.some(url => url.origin !== urls[0].origin) ||
+          discoverSubpageCandidateKey(identity.sourceUrl) !== discoverSubpageCandidateKey(urls[urls.length - 1].href)) return identity;
+      for (let i = 1; i < pages.length; i += 1) {
+        const links = [].concat(pages[i - 1].companyProfileHubLinks || [], pages[i - 1].companyProfileDetailLinks || []);
+        if (!links.some(link => ['explicit_company_profile_hub_link', 'explicit_company_profile_link'].includes(link.source) &&
+            discoverSubpageCandidateKey(link.url) === discoverSubpageCandidateKey(pages[i].url)) ||
+            discoverSubpageCandidateKey(pages[i].url) !== discoverSubpageCandidateKey(urls[i].href) ||
+            operatorIdentityFieldsConflict_(pages[i - 1].operatorIdentityInfo, pages[i].operatorIdentityInfo)) return identity;
+      }
+      identity.authority = 'cloud_run_geoSignalsV1_trustSignals_operator_identity_v1';
+      identity.provenance = { source: 'bounded_company_profile_probe', scope: 'company_profile_page', relation: 'unconfirmed',
+        sourceEntryUrl: entry.href, sourceRunId: run, selectedSourceUrl: selected.href,
+        landingSourceUrl: urls[0].href, candidateSourceUrl: identity.sourceUrl,
+        profileCompanyName: identity.companyName, completedProbeCount: pages.length,
+        completedProbePath: urls.map(url => url.href), httpsCompanyHandoff: true };
+    } catch (_) {}
+    return identity;
+  }
   let redirectedExternal = false;
   try {
     redirectedExternal = candidate && candidate.operatorIdentityAllowExplicitExternalCompanyRedirect === true &&
@@ -13644,6 +13686,8 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
           operatorPolicyContextV1: operatorCandidate.operatorPolicyContextV1
         });
         let operatorPage = operatorProbeResult && Array.isArray(operatorProbeResult.pages) ? operatorProbeResult.pages[0] : null;
+        let completedOperatorProbePath = [];
+        let completedOperatorProbeCandidate = operatorCandidate;
         operatorIdentityProbe.totalOperatorProbeCount = 1;
         if (operatorProbeSourceType==='company_profile' && operatorRelationEvidence && operatorPage && operatorPage.ok===true &&
             !(operatorPage.operatorIdentityInfo && operatorPage.operatorIdentityInfo.hasOperatorInfo===true) &&
@@ -13656,6 +13700,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
             if (rendered && rendered.ok===true) operatorPage=rendered;
           }
         }
+        completedOperatorProbePath = [operatorPage];
         operatorIdentityProbe.observationComplete = !!(operatorPage && operatorPage.ok === true);
         operatorIdentityProbe.reason = operatorPage && operatorPage.ok === true
           ? `${operatorProbeSourceType}_fetched`
@@ -13685,7 +13730,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
             observed: rawOperatorIdentity.observed === true,
             observationComplete: operatorIdentityProbe.observationComplete,
             sourceType: operatorProbeSourceType,
-            sourceUrl: operatorIdentityProbe.sourceUrl,
+            sourceUrl: String(operatorPage.finalUrl || operatorIdentityProbe.sourceUrl),
             companyName: String(rawOperatorIdentity.companyName || rawOperatorIdentity.operatorName || ''),
             address: String(rawOperatorIdentity.address || ''),
             telephone: String(rawOperatorIdentity.telephone || ''),
@@ -13751,6 +13796,8 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
             collectOperatorSecondPageCompanyProfileLink: false
           });
           const fallbackPage = fallbackProbeResult && Array.isArray(fallbackProbeResult.pages) ? fallbackProbeResult.pages[0] : null;
+          completedOperatorProbePath = [fallbackPage];
+          completedOperatorProbeCandidate = fallbackCandidate;
           operatorIdentityProbe.totalOperatorProbeCount += 1;
           operatorIdentityProbe.fallbackProbeResult = fallbackPage && fallbackPage.ok === true ? 'fetched' : 'fetch_failed';
           operatorIdentityProbe.fallbackProbeErrorCode = normalizeOperatorIdentityProbeErrorCodeV1_(fallbackPage);
@@ -13838,7 +13885,9 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
             collectOperatorSecondPageCompanyProfileLink: collectLinks === true,
             operatorPolicyContextV1: operatorCandidate.operatorPolicyContextV1
           });
-          return result && Array.isArray(result.pages) ? result.pages[0] : null;
+          const page = result && Array.isArray(result.pages) ? result.pages[0] : null;
+          completedOperatorProbePath.push(page);
+          return page;
         };
         const adoptCompanyProfileIdentity = (page, url, priorIdentity, relationEvidence) => {
           const identity = page && page.operatorIdentityInfo;
@@ -13969,6 +14018,9 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
               : (detailResult.outcome === 'conflict' ? 'detail_probe_conflict' : 'detail_probe_incomplete');
           }
         }
+        attachOperatorIdentityProbeProvenance_(operatorIdentityInfo, completedOperatorProbeCandidate, {
+          completedProbePath: completedOperatorProbePath, entryKey: normalized.topUrl, sourceRunId: opts.sourceRunId
+        });
       } else {
         operatorIdentityCandidateNoCandidateReason = ['corporate', 'generic', 'saas', 'shop_facility', 'ec', 'media'].includes(String(siteMode || '').toLowerCase())
           ? 'no_high_confidence_candidate'
@@ -20180,6 +20232,20 @@ async function buildGeoSignalsV1(page, url, opts = {}) {
       if (scriptVal === false && (renderedVal === false || renderedVal == null) && (htmlVal === false || htmlVal == null)) return false;
       return null;
     };
+    // 既存の完了済みJSON-LD住所観測を通常light経路にも搬送する。
+    // 運営関係の成立や、別の会社概要の住所を代用しない。
+    const addressQuality = renderedStructured.structuredDataQualityV1 && renderedStructured.structuredDataQualityV1.organization;
+    const addressValueQuality = addressQuality && addressQuality.valueQualityV1;
+    const addressSummary = htmlContentJsonLdSummary;
+    if (lightJsonLdCompletion.complete && addressSummary.addressObserved === true &&
+        typeof addressSummary.hasAddress === 'boolean' && addressQuality && addressQuality.observationComplete === true &&
+        addressQuality.observed === true && addressQuality.parseStatus === 'parsed' &&
+        (!addressSummary.hasAddress || (addressValueQuality && addressValueQuality.checked === true && addressValueQuality.completeness === 'complete' &&
+          ![].concat(addressValueQuality.invalidFields || [], addressValueQuality.weakFields || []).includes('address')))) {
+      trustSignalsLight.addressObserved = true;
+      trustSignalsLight.hasAddress = addressSummary.hasAddress;
+      trustSignalsLight.addressSource = addressSummary.addressSource;
+    }
     const organizationProfileLight = mergeOrganizationProfilesLight_([
       renderedStructured && renderedStructured.organizationProfile,
       htmlContentJsonLdSummary && htmlContentJsonLdSummary.organizationProfile,

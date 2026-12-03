@@ -46,6 +46,25 @@ function html(hasJsonLd, extra = {}) {
       balanced.structuredData.observationLimited,
       balanced.structuredData.observationScope
     ], [false, true, 'rendered_dom_plus_html_ldjson_plus_script_src_jsonld_only']);
+    const org = { '@context': 'https://schema.org', '@type': 'Organization', name: 'テスト株式会社', url: 'https://light.example.test/',
+      address: { '@type': 'PostalAddress', addressRegion: '東京都', addressLocality: '新宿区', streetAddress: '西新宿一丁目1番1号' } };
+    async function addressCase(node, expected, extra = '') {
+      await page.setContent('<main>会社案内</main><script type="application/ld+json">' + JSON.stringify(node) + '</script>' + extra);
+      const result = await buildGeoSignalsV1(page, 'https://light.example.test/', { balancedMode: false, shortFastMode: false });
+      assert.strictEqual(result.trustSignals.hasAddress, expected);
+      assert.strictEqual(result.observed.trustSignals.hasAddress, expected);
+      if (typeof expected === 'boolean') {
+        assert.strictEqual(result.trustSignals.addressObserved, true);
+        assert.strictEqual(result.trustSignals.addressSource, 'seo_jsonld');
+      }
+    }
+    await addressCase(org, true);
+    await addressCase(require('./fixtures/obc-inline-organization-address.json'), true);
+    await addressCase(Object.assign({}, org, { address: '' }), false);
+    await addressCase(Object.assign({}, org, { address: 123 }), undefined);
+    await addressCase(Object.assign({}, org, { address: {} }), false);
+    await addressCase(Object.assign({}, org, { '@type': 'Person' }), undefined);
+    await addressCase(org, undefined, '<script type="application/ld+json">{invalid</script>');
     await page.close();
   } finally {
     await browser.close();

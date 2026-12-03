@@ -1,0 +1,29 @@
+{
+  "@context": "https://schema.org",
+  "@type": "Organization",
+  "@id": "https://www.obc.co.jp/#organization",
+  "name": "株式会社オービックビジネスコンサルタント",
+  "alternateName": "OBC",
+  "url": "https://www.obc.co.jp/",
+  "logo": {
+    "@type": "ImageObject",
+    "@id": "https://www.obc.co.jp/#logo",
+    "url": "https://www.obc.co.jp/hubfs/obc/v1/images/common/header/logo.svg"
+  },
+  "address": {
+    "@type": "PostalAddress",
+    "streetAddress": "西新宿六丁目8番1号住友不動産新宿オークタワー 32F",
+    "addressLocality": "新宿区",
+    "addressRegion": "東京都",
+    "postalCode": "1600023",
+    "addressCountry": "JP"
+  },
+  "image": {
+    "@id": "https://www.obc.co.jp/#logo"
+  },
+  "sameAs": [
+    "https://www.facebook.com/bugyo.obc/",
+    "https://twitter.com/bugyocloud",
+    "https://www.youtube.com/channel/UCuULXNXgSy-cR8E1eACiiHg"
+  ]
+}

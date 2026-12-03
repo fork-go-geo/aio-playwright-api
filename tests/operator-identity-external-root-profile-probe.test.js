@@ -91,3 +91,45 @@ assert.strictEqual(operatorIdentityFieldsConflict_(
 ), false);
 
 console.log('operator identity external root profile probe fixtures: PASS');
+
+// 完了したHTTPS企業サイト移転を負の観測の由来として保持する。
+// 関係の明示がない会社情報を正式な運営主体へ昇格させない。
+const handoffCandidate={url:'https://service.example.test/corporate/office',operatorIdentityAllowExplicitExternalCompanyRedirect:true};
+const handoffPages=[
+ {ok:true,url:handoffCandidate.url,finalUrl:'https://corp.example.test/corporate/office/',companyProfileDetailLinks:[{url:'https://corp.example.test/corporate/profile/',source:'explicit_company_profile_link'}]},
+ {ok:true,url:'https://corp.example.test/corporate/profile/',finalUrl:'https://corp.example.test/corporate/profile/',operatorIdentityInfo:{observed:true,scope:'company_profile_page',companyName:'検証株式会社',address:'東京都検証区1-2-3'}}
+];
+const handoffInfo={observed:true,observationComplete:true,sourceType:'company_profile',sourceUrl:handoffPages[1].url,companyName:'検証株式会社',address:'東京都検証区1-2-3',hasCompanyName:true,hasAddress:true,hasOperatorInfo:false,provenance:{reason:'required_fields_missing'}};
+const handoffOpts={completedProbePath:handoffPages,entryKey:'https://service.example.test/product/',sourceRunId:'current-run'};
+const clone=value=>JSON.parse(JSON.stringify(value));
+const handoff=attachOperatorIdentityProbeProvenance_(clone(handoffInfo),handoffCandidate,handoffOpts);
+assert.strictEqual(handoff.hasOperatorInfo,false);assert.strictEqual(handoff.identityEvidenceV1,undefined);
+assert.strictEqual(handoff.provenance.httpsCompanyHandoff,true);assert.strictEqual(handoff.provenance.sourceRunId,'current-run');
+assert.strictEqual(handoff.provenance.sourceEntryUrl,handoffOpts.entryKey);assert.strictEqual(handoff.provenance.completedProbeCount,2);
+for(const change of [
+ o=>o.completedProbePath[1].operatorIdentityInfo.companyName='別会社株式会社',
+ o=>o.completedProbePath[1].operatorIdentityInfo.address='別住所',
+ o=>o.completedProbePath[1].operatorIdentityInfo.scope='unrelated',
+ o=>o.completedProbePath[0].ok=false,
+ o=>o.completedProbePath[1].ok=false,
+ o=>o.completedProbePath[0].companyProfileDetailLinks=[],
+ o=>o.completedProbePath[0].companyProfileDetailLinks[0].source='unrelated',
+ o=>o.completedProbePath[1].finalUrl='https://elsewhere.example/profile/',
+ o=>o.completedProbePath[0].url='https://service.example.test/unrelated',
+ o=>o.completedProbePath[0].operatorIdentityInfo={companyName:'別会社株式会社'},
+ o=>o.completedProbePath[0].finalUrl='http://corp.example.test/corporate/office/',
+ o=>o.completedProbePath[1].finalUrl='https://user@corp.example.test/corporate/profile/',
+ o=>o.sourceRunId='',o=>o.entryKey='https://other.example.test/product/'
+]){const opts=clone(handoffOpts);change(opts);assert.strictEqual(attachOperatorIdentityProbeProvenance_(clone(handoffInfo),handoffCandidate,opts).provenance.httpsCompanyHandoff,undefined);}
+assert.strictEqual(attachOperatorIdentityProbeProvenance_(clone(handoffInfo),{...handoffCandidate,operatorIdentityAllowExplicitExternalCompanyRedirect:false},handoffOpts).provenance.httpsCompanyHandoff,undefined);
+for(const patch of [{conflict:true},{hasOperatorInfo:true},{observationComplete:false},{companyName:''},{address:''},{sourceUrl:'https://corp.example.test/other/'}])assert.strictEqual(attachOperatorIdentityProbeProvenance_({...clone(handoffInfo),...patch},handoffCandidate,handoffOpts).provenance.httpsCompanyHandoff,undefined);
+const threeHopOpts=clone(handoffOpts);
+threeHopOpts.completedProbePath.splice(1,0,{ok:true,url:'https://corp.example.test/corporate/',finalUrl:'https://corp.example.test/corporate/',operatorIdentityInfo:{companyName:''},companyProfileDetailLinks:clone(handoffPages[0].companyProfileDetailLinks)});
+threeHopOpts.completedProbePath[0].companyProfileDetailLinks=[{url:'https://corp.example.test/corporate/',source:'explicit_company_profile_hub_link'}];
+assert.strictEqual(attachOperatorIdentityProbeProvenance_(clone(handoffInfo),handoffCandidate,threeHopOpts).provenance.httpsCompanyHandoff,true);
+threeHopOpts.completedProbePath[1].operatorIdentityInfo.conflict=true;
+assert.strictEqual(attachOperatorIdentityProbeProvenance_(clone(handoffInfo),handoffCandidate,threeHopOpts).provenance.httpsCompanyHandoff,undefined,'空hubのconflictフラグを拒否');
+delete threeHopOpts.completedProbePath[1].operatorIdentityInfo.conflict;
+threeHopOpts.completedProbePath[0].operatorIdentityInfo={companyName:'別会社株式会社'};
+assert.strictEqual(attachOperatorIdentityProbeProvenance_(clone(handoffInfo),handoffCandidate,threeHopOpts).provenance.httpsCompanyHandoff,undefined,'会社A→空hub→会社Bを拒否');
+console.log('完了した企業サイト移転の負の観測・全hop会社名反証 PASS');
