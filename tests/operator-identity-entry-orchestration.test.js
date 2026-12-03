@@ -78,7 +78,7 @@ const results=[];
  const publisherEntry='https://www.rakus.co.jp/rakurakucloud/hanbai/',publisherRun='c87d005a-72de-41a8-8526-f30384b00716';
  const actual=fs.readFileSync(path.join(__dirname,'fixtures/operator-entry-jsonld-actual.html'),'utf8');
  const sourceNodes=JSON.parse(actual.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1]);
- for (const variant of ['actual','graph','thin_reference','duplicate_identical','duplicate_conflict','other_entry','old_run','unrelated','external_unresolved','contact_reference','contact_unresolved','multiple_phones','direct_phone','other_phone','duplicate_phone_conflict','document_mismatch','empty_phone','invalid_phone','string_contact','same_phone_format','website_conflict']) {
+ for (const variant of ['actual','graph','thin_reference','duplicate_identical','duplicate_conflict','other_entry','old_run','unrelated','external_unresolved','contact_reference','contact_unresolved','multiple_phones','direct_phone','other_phone','duplicate_phone_conflict','document_mismatch','empty_phone','invalid_phone','string_contact','same_phone_format','website_conflict','split_definition','split_reverse','split_conflict','split_other_id']) {
   const nodes=JSON.parse(JSON.stringify(sourceNodes)),org=nodes.find(n=>n['@type']==='Organization'),site=nodes.find(n=>n['@type']==='WebSite');
   if(variant==='thin_reference')nodes.push({'@id':org['@id'],'@type':'Organization'});
   if(variant==='duplicate_identical')nodes.push(JSON.parse(JSON.stringify(org)));
@@ -97,6 +97,13 @@ const results=[];
   if(variant==='direct_phone'){org.telephone='+81-3-6675-3811';delete org.contactPoint;}
   if(variant==='other_phone')nodes.push({'@type':'Organization','@id':'#unrelated',name:'無関係会社',telephone:'03-0000-0000'});
   if(variant==='duplicate_phone_conflict')nodes.push({...org,telephone:'03-0000-0000',contactPoint:{telephone:'03-9999-9999'}});
+  if(variant.startsWith('split_')){
+   org.telephone='+81-3-6675-3811';delete org.contactPoint;
+   const supplemental={'@id':org['@id'],'@type':'Organization',address:org.address};delete org.address;
+   if(variant==='split_conflict')supplemental.telephone='03-0000-0000';
+   if(variant==='split_other_id')supplemental['@id']='#unrelated';
+   nodes.push(supplemental);if(variant==='split_reverse')nodes.reverse();
+  }
   const markup='<script type="application/ld+json">'+JSON.stringify(variant==='graph'?{'@graph':nodes}:nodes)+'</script>';
   const page={content:async()=>markup,evaluate:async()=>null,url:()=>variant==='document_mismatch'?publisherEntry+'other/':publisherEntry};
   const summary=await h.collectHtmlContentJsonLdSummaryLight(page,{entryKey:publisherEntry,sourceRunId:publisherRun,navigationCompleted:true});
@@ -106,10 +113,12 @@ const results=[];
   await runtime.exports.runEntryOrchestration({candidates:[],totalCandidates:0,sourceSummary:{},errors:[],operatorIdentityAuditCandidates:[],operatorIdentityCandidates:[],operatorIdentitySelectionPlan:{selected:[],eligibleCandidateCount:0}},signals,
    {siteMode:'saas',entryKey:publisherEntry,sourceRunId:publisherRun,lightBudget:h.createLightRequestBudget_(Date.now())},counts);
   const info=signals.trustSignals&&signals.trustSignals.operatorIdentityInfo;
-  if(['website_conflict','duplicate_conflict','duplicate_phone_conflict','other_entry','document_mismatch','old_run','unrelated','external_unresolved'].includes(variant)) assert.notEqual(info&&info.hasOperatorInfo,true,variant);
+  if(['split_conflict','website_conflict','duplicate_conflict','duplicate_phone_conflict','other_entry','document_mismatch','old_run','unrelated','external_unresolved'].includes(variant)) assert.notEqual(info&&info.hasOperatorInfo,true,variant);
   else {
    assert.ok(info,variant+' must produce formal identity');assert.equal(info.hasOperatorInfo,true,variant);assert.equal(info.companyName,'株式会社ラクス');assert.equal(info.identityEvidenceV1.sourceRunId,publisherRun);
    assert.equal(info.identityEvidenceV1.entryKey,h.normalizeDiscoverTopUrl(publisherEntry).topUrl);assert.equal(signals.operatorIdentityObservationV1.signalState,'true');
+   if(['split_definition','split_reverse'].includes(variant))assert.ok(summary.organizationProfile.address,'同一IDの分割住所を保持');
+   if(variant==='split_other_id')assert.equal(summary.organizationProfile.address,null,'別IDの住所を混入しない');
    if(['contact_unresolved','multiple_phones','empty_phone','invalid_phone','string_contact'].includes(variant))assert.equal(info.telephone,'');
    else {assert.equal(info.telephone,variant==='same_phone_format'?'03-6675-3811':'+81-3-6675-3811');assert.equal(summary.organizationProfile.telephone,info.telephone);}
   }

@@ -129,6 +129,13 @@ if(process.env.CONTACT_DOM_BROWSER === '1') (async()=>{
  assert.match(source,/complete: entryScopeComplete && scanned.observationComplete/);
  assert.match(source,/addressComplete: entryScopeComplete && scanned.addressObservationComplete/);
 
+ await page.setContent('<html><head><style>.hidden-address{display:none}</style></head><body>'+body+'<footer><address class="hidden-address">〒100-0001 東京都千代田区千代田1-1</address></footer></body></html>');
+ let hiddenAddress=await page.evaluate(readDom);
+ assert.equal(h.extractContactSignalsFromHtml_(hiddenAddress.observationHtml,entry,200,{currentEntryScope:true}).address,'','CSS非表示住所は陽性にしない');
+ await page.evaluate(()=>document.querySelector('address').className='');
+ assert.match(h.extractContactSignalsFromHtml_((await page.evaluate(readDom)).observationHtml,entry,200,{currentEntryScope:true}).address,/東京都千代田区/);
+ await page.setContent('<html><title>案内</title><body>'+body+'<fixture-notification></fixture-notification></body></html>');
+ await page.evaluate(()=>document.querySelector('fixture-notification').attachShadow({mode:'open'}));
  for(const content of ['<div role="alert" aria-live="assertive">電話 03-1234-5678</div>','<div role="alert" aria-live="assertive"><img src="data:,"/></div>','<slot></slot>','<canvas></canvas>','<div> </div>']){
   await page.evaluate(content=>document.querySelector('fixture-notification').shadowRoot.innerHTML=content,content);
   assert.equal((await page.evaluate(readDom)).complete,false);
@@ -277,3 +284,30 @@ if(process.env.PCA_CONTACT_FIXTURE_ROOT) {
  const actual=h.pickBestContactSignals_([],s);assert.equal(actual.hasAddress,false);assert.equal(actual.hasPhone,undefined);
 }
 console.log('independent address completion and pending phone: PASS');
+
+// ページ共通footerの明示的addressを現entryの住所として保持する。本文事例や引用は採用しない。
+const footerValue='〒500-8364 岐阜県岐阜市本荘中ノ町8-8-1';
+const footerHtml='<footer><address>'+footerValue+'<br>TEL：058-273-1445</address></footer>';
+const footerScan=entryScan(footerHtml);
+assert.equal(footerScan.address,footerValue);assert.equal(footerScan.addressObservationComplete,true);
+for(const markup of [
+ '<article>'+footerHtml+'</article>','<aside>'+footerHtml+'</aside>','<blockquote>'+footerHtml+'</blockquote>',
+ '<main>'+footerHtml+'</main>','<div hidden>'+footerHtml+'</div>','<div aria-hidden="true">'+footerHtml+'</div>',
+ '<div style="display: none">'+footerHtml+'</div>','<footer><address style="visibility:hidden">'+footerValue+'</address></footer>',
+ '<p>導入事例 '+footerValue+'</p>',footerHtml+footerHtml,
+ '<footer><address>〒500-8364</address></footer>',
+ '<footer><address>01234567890</address></footer>'
+]) assert.equal(entryScan(markup).address,'','第三者事例・引用・非表示・複数・番号だけを住所陽性にしない');
+const footerScope=JSON.parse(JSON.stringify(addressOnlyScope));
+Object.assign(footerScope.entry,{address:footerScan.address,addressAbsent:false,addressComplete:true});
+footerScope.structuredAddressAbsent=false;
+const footerPicked=h.pickBestContactSignals_([],footerScope);
+assert.equal(footerPicked.hasAddress,true);assert.equal(footerPicked.address,footerValue);assert.equal(footerPicked.hasPhone,undefined);
+for(const change of [s=>s.entry.addressComplete=false,s=>s.entry.sourceRunId='old',s=>s.entry.url=origin+'/other',s=>s.structuredIdentity.sourceRunId='old',s=>s.structuredIdentity.entryKey=origin+'/other',s=>s.navigation.sourceRunId='old',s=>s.navigation.entryKey=origin+'/other',s=>s.entry.scope='other']) {
+ const s=JSON.parse(JSON.stringify(footerScope));change(s);assert.equal(h.pickBestContactSignals_([],s),null);
+}
+const footerPhoneScope=JSON.parse(JSON.stringify(footerScope));Object.assign(footerPhoneScope.entry,{complete:true,hasPhone:true,telephone:'03-1234-5678'});
+assert.equal(h.pickBestContactSignals_([],footerPhoneScope).address,footerValue);assert.equal(h.pickBestContactSignals_([],footerPhoneScope).hasPhone,true);
+const existingAddressScope=JSON.parse(JSON.stringify(footerScope));existingAddressScope.positiveAddress=true;
+assert.equal(h.pickBestContactSignals_([],existingAddressScope),null,'既存JSONLD住所を異なるfooter住所で上書きしない');
+console.log('footer address positive identity and unrelated address rejection: PASS');

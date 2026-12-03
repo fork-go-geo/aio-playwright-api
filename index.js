@@ -4079,10 +4079,12 @@ function extractLegalOperatorInfoFromHtml_(html, sourceUrl, meta = {}) {
       if (truncated) return empty;
       const types=node=>(Array.isArray(node['@type'])?node['@type']:[node['@type']]).map(normalizeSubpageJsonLdType);
       const id=value=>{try {const url=new URL(String(value||''),context.documentUrl);return value && /^https?:$/.test(url.protocol)?url.href:'';}catch(_){return '';}};
-      // Ignore thin references, but never merge multiple material definitions.
+      // 同一文書・同一IDの補完定義だけを統合し、矛盾する値は拒否する。
+      const resolvedDefinitions = new Map();
       const resolve=(ref)=>{
         if (!ref || Array.isArray(ref) || typeof ref!=='object') return null;
         const key=id(ref['@id']);
+        if (key && resolvedDefinitions.has(key)) return resolvedDefinitions.get(key);
         const definitions=(key?nodes.filter(node=>id(node['@id'])===key):[ref]).filter(node=>Object.keys(node).some(k=>!['@id','@context','@type'].includes(k)));
         if (!definitions.length) return null;
         const contains=(full,part)=>{
@@ -4090,7 +4092,21 @@ function extractLegalOperatorInfoFromHtml_(html, sourceUrl, meta = {}) {
           if (!full || typeof full!=='object' || Array.isArray(full)!==Array.isArray(part)) return false;
           return Object.keys(part).every(key=>key==='@context' || contains(full[key],part[key]));
         };
-        return definitions.find(full=>definitions.every(part=>contains(full,part))) || null;
+        let resolved=definitions.find(full=>definitions.every(part=>contains(full,part)));
+        if (!resolved && key) {
+          const merged=Object.create(null);
+          for (const part of definitions) for (const field of Object.keys(part)) {
+            if (field==='@context') continue;
+            if (['__proto__','constructor','prototype'].includes(field)) return null;
+            if (!Object.prototype.hasOwnProperty.call(merged,field)) merged[field]=part[field];
+            else if (contains(merged[field],part[field])) continue;
+            else if (contains(part[field],merged[field])) merged[field]=part[field];
+            else return null;
+          }
+          resolved=merged;
+        }
+        if (key) resolvedDefinitions.set(key,resolved||null);
+        return resolved || null;
       };
       const websites=nodes.filter(node=>types(node).includes('WebSite') && typeof node.url==='string' && normalizeDiscoverTopUrl(node.url).topUrl===entry.topUrl).map(resolve);
       if (!websites.length || websites.some(node=>!node)) return empty;
@@ -4967,13 +4983,17 @@ function extractContactSignalsFromHtml_(html, sourceUrl, status = 200, opts = {}
     const contactText = (text + (opts.currentEntryScope === true ? ' ' + $('body svg').text() : '')).normalize('NFKC');
     const hasAddress = /(?:都|道|府|県).{0,20}(?:市|区|町|村)|〒\s*\d{3}/.test(contactText);
     const addressAbsent = !hasAddress && !/(?:住所|所在地|address|postal|〒)/i.test(contactText);
+    // 本文の事例住所は陽性にしない。ページ共通footerの単一addressだけを連絡先値として保持。
+    const footerAddresses = body.find('footer address,[role="contentinfo"] address').filter((_, node) => !$(node).parents('article,main,[role="main"],blockquote,aside').length && !$(node).parents().addBack().is('[hidden],[aria-hidden="true"]') && !$(node).parents().addBack().filter((_, el) => /(?:display\s*:\s*none|visibility\s*:\s*hidden)/i.test($(el).attr('style') || '')).length);
+    const footerAddress = footerAddresses.length === 1 ? normalizeSubpageJsonLdText(footerAddresses.first().text().split(/(?:TEL|FAX|電話|ファックス)\s*[:：]/i)[0]).normalize('NFKC') : '';
+    const address = /(?:北海道|東京都|(?:京都|大阪)府|..県).{0,20}(?:市|区|町|村)/.test(footerAddress) ? footerAddress.slice(0, 160) : '';
     const potentialPhone = /(?:tel|phone|電話|(?<!\d)(?:0\d{1,4}-\d{1,4}-\d{3,4}|0\d{9,10})(?!\d)|[+＋]\d{7,})/i.test(normalizePhone(opts.currentEntryScope === true ? contactText : text)) || body.find('a[href^="tel:" i]').length > 0;
     const health = classifyBrowserEntryDocumentHealthV1_({ observed: { h1: { values: [$('h1').text()] }, primaryMessageObservationSeedV2: { text } } }, { title: $('title').text(), bodyTextLength: text.length }, { browserStatus: status });
     const bodyObservationComplete = isSubpageHtmlLightObservationSufficient_({ ok: status >= 200 && status < 300, title: $('title').text(), h1Count: $('h1').length, bodyTextLength: text.length, internalLinkCount: body.find('a[href]').length }) && body.find('iframe,frame,frameset,template[shadowrootmode]').length === 0 && health === 'normal';
     return {
       hasPhone: !!telephone,
       telephone: telephone || null,
-      ...(opts.currentEntryScope === true ? { contactCandidates, hasAddress, addressAbsent, addressObservationComplete: bodyObservationComplete, unclassifiedFrameCount: body.find('iframe,frame,frameset,template[shadowrootmode]').length, scope: 'current_html_plus_structured_organization_signals' } : {}),
+      ...(opts.currentEntryScope === true ? { contactCandidates, hasAddress, address, addressAbsent, addressObservationComplete: bodyObservationComplete, unclassifiedFrameCount: body.find('iframe,frame,frameset,template[shadowrootmode]').length, scope: 'current_html_plus_structured_organization_signals' } : {}),
       observationComplete: bodyObservationComplete && (!!telephone || !potentialPhone)
     };
   } catch (_) {
@@ -12701,7 +12721,12 @@ function pickBestContactSignals_(pages, scope = {}) {
   // 電話の正負とは独立して、同entry/runの完了した住所観測を保持する。
   const addressSignals = currentEntryScope && run && key && entry.sourceRunId === run &&
     discoverSubpageCandidateKey(entry.url) === key && (entry.complete === true || entry.addressComplete === true)
-    ? { hasAddress: false, addressObserved: true, addressSource: 'bounded_current_entry_contact_observation_v1' } : {};
+    ? { hasAddress: false, addressObserved: true, addressSource: 'bounded_current_entry_contact_observation_v1' }
+    : scope.positiveAddress === false && run && key && entry && entry.sourceRunId === run && discoverSubpageCandidateKey(entry.url) === key &&
+      entry.scope === 'current_html_plus_structured_organization_signals' && entry.addressComplete === true && normalizeSubpageJsonLdText(entry.address) &&
+      scope.structuredIdentity && scope.structuredIdentity.sourceRunId === run && discoverSubpageCandidateKey(scope.structuredIdentity.entryKey) === key &&
+      ![scope.navigation].filter(Boolean).some(record => (record.sourceRunId != null && String(record.sourceRunId) !== run) || (record.entryKey != null && discoverSubpageCandidateKey(record.entryKey) !== key))
+      ? { hasAddress: true, address: entry.address, addressObserved: true, addressSource: 'bounded_current_entry_footer_address_v1' } : {};
   completedAddress = entry && entry.addressComplete === true && addressSignals.addressObserved === true ? addressSignals : null;
   if (!candidates.length) {
     if (run && key && entry && entry.sourceRunId === run && discoverSubpageCandidateKey(entry.url) === key &&
@@ -14244,7 +14269,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
         pageAvailable: !!opts.page,
         renderedDomComplete: domObservation.navigationCompleted === true && domObservation.domContentObserved === true && domObservation.observationLimited === false && !domObservation.fallbackKind
       } };
-    const addressPending = !(geoSignalsV1.trustSignals && (geoSignalsV1.trustSignals.address || geoSignalsV1.trustSignals.hasAddress === true || geoSignalsV1.trustSignals.addressObserved === true));
+    const addressPending = !(geoSignalsV1.trustSignals && (geoSignalsV1.trustSignals.address || geoSignalsV1.trustSignals.hasAddress === true || (geoSignalsV1.trustSignals.addressObserved === true && geoSignalsV1.trustSignals.addressSource !== 'seo_jsonld')));
     if (Object.entries(contactObservationAudit.admission).filter(([key]) => key !== 'contactAbsent' &&
         !(addressPending && ['noPositivePages','noPositiveEntryPhone'].includes(key))).every(([, value]) => value === true)) {
       contactObservationAudit.attempted = true;
@@ -14266,6 +14291,14 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
           };
           const emptyAnnouncementCount = customNodes.filter(emptyAnnouncement).length;
           const copy = document.documentElement.cloneNode(true);
+          // CSSで非表示の住所を、直後の既存HTML抽出へ陽性根拠として渡さない。
+          const footerAddresses=Array.from(document.querySelectorAll('footer address,[role="contentinfo"] address'));
+          const footerCopies=Array.from(copy.querySelectorAll('footer address,[role="contentinfo"] address'));
+          footerAddresses.forEach((node,index)=>{
+            let visible=node.getClientRects().length>0;
+            for(let el=node;el;el=el.parentElement){const css=getComputedStyle(el);if(el.hidden||el.getAttribute('aria-hidden')==='true'||css.display==='none'||['hidden','collapse'].includes(css.visibility)||Number(css.opacity)===0)visible=false;}
+            if(!visible && footerCopies[index])footerCopies[index].setAttribute('hidden','');
+          });
           const frames = Array.from(document.querySelectorAll('iframe'));
           const copies = Array.from(copy.querySelectorAll('iframe'));
           let nonRenderedFrameCount = 0;
@@ -14287,7 +14320,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
         const scanned = extractContactSignalsFromHtml_(entryDom.observationHtml, entryDom.url, 200, { currentEntryScope: true });
         const legacyScan = extractContactSignalsFromHtml_(entryDom.html, entryDom.url);
         const entryScopeComplete = isCoverageObservationV2StableDocumentState_(entryDom.readyState) && entryDom.complete && (!lightBudget || getLightBudgetRemainingMs_(lightBudget, LIGHT_CORE_RESERVE_MS) > 0);
-        entryPhoneObservation = { legacyComplete: entryDom.legacyComplete && entryDom.legacyFramesComplete && legacyScan.observationComplete, sourceRunId: opts.sourceRunId, url: entryDom.url, scope: scanned.scope, contactCandidates: scanned.contactCandidates, addressAbsent: scanned.addressAbsent, addressComplete: entryScopeComplete && scanned.addressObservationComplete, hasPhone: scanned.hasPhone, telephone: scanned.telephone, complete: entryScopeComplete && scanned.observationComplete };
+        entryPhoneObservation = { legacyComplete: entryDom.legacyComplete && entryDom.legacyFramesComplete && legacyScan.observationComplete, sourceRunId: opts.sourceRunId, url: entryDom.url, scope: scanned.scope, contactCandidates: scanned.contactCandidates, address: scanned.address, addressAbsent: scanned.addressAbsent, addressComplete: entryScopeComplete && scanned.addressObservationComplete, hasPhone: scanned.hasPhone, telephone: scanned.telephone, complete: entryScopeComplete && scanned.observationComplete };
         Object.assign(contactObservationAudit, { readyState: entryDom.readyState, customShadowCount: entryDom.customShadowCount, emptyAnnouncementCount: entryDom.emptyAnnouncementCount, nonRenderedFrameCount: entryDom.nonRenderedFrameCount,
           entryMatches: discoverSubpageCandidateKey(entryDom.url) === discoverSubpageCandidateKey(opts.entryKey || normalized.topUrl),
           unclassifiedFrameCount: scanned.unclassifiedFrameCount, scanComplete: scanned.observationComplete === true,
@@ -14323,8 +14356,9 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
         geoSignalsV1.trustSignals.telephoneObserved = true;
         geoSignalsV1.trustSignals.telephoneSource = contactSignals.source;
       }
-      if (contactSignals.addressObserved === true && contactSignals.hasAddress === false) {
-        geoSignalsV1.trustSignals.hasAddress = false;
+      if (contactSignals.addressObserved === true && typeof contactSignals.hasAddress === 'boolean') {
+        geoSignalsV1.trustSignals.hasAddress = contactSignals.hasAddress;
+        if (contactSignals.hasAddress === true && contactSignals.address) geoSignalsV1.trustSignals.address = contactSignals.address;
         geoSignalsV1.trustSignals.addressObserved = true;
         geoSignalsV1.trustSignals.addressSource = contactSignals.addressSource || contactSignals.source;
       }
