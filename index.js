@@ -4989,11 +4989,13 @@ function extractContactSignalsFromHtml_(html, sourceUrl, status = 200, opts = {}
     const address = /(?:北海道|東京都|(?:京都|大阪)府|..県).{0,20}(?:市|区|町|村)/.test(footerAddress) ? footerAddress.slice(0, 160) : '';
     const potentialPhone = /(?:tel|phone|電話|(?<!\d)(?:0\d{1,4}-\d{1,4}-\d{3,4}|0\d{9,10})(?!\d)|[+＋]\d{7,})/i.test(normalizePhone(opts.currentEntryScope === true ? contactText : text)) || body.find('a[href^="tel:" i]').length > 0;
     const health = classifyBrowserEntryDocumentHealthV1_({ observed: { h1: { values: [$('h1').text()] }, primaryMessageObservationSeedV2: { text } } }, { title: $('title').text(), bodyTextLength: text.length }, { browserStatus: status });
-    const bodyObservationComplete = isSubpageHtmlLightObservationSufficient_({ ok: status >= 200 && status < 300, title: $('title').text(), h1Count: $('h1').length, bodyTextLength: text.length, internalLinkCount: body.find('a[href]').length }) && body.find('iframe,frame,frameset,template[shadowrootmode]').length === 0 && health === 'normal';
+    const documentObservationComplete = isSubpageHtmlLightObservationSufficient_({ ok: status >= 200 && status < 300, title: $('title').text(), h1Count: $('h1').length, bodyTextLength: text.length, internalLinkCount: body.find('a[href]').length }) && health === 'normal';
+    const bodyObservationComplete = documentObservationComplete && body.find('iframe,frame,frameset,template[shadowrootmode]').length === 0;
     return {
       hasPhone: !!telephone,
       telephone: telephone || null,
-      ...(opts.currentEntryScope === true ? { contactCandidates, hasAddress, address, addressAbsent, addressObservationComplete: bodyObservationComplete, unclassifiedFrameCount: body.find('iframe,frame,frameset,template[shadowrootmode]').length, scope: 'current_html_plus_structured_organization_signals' } : {}),
+      // 可視の単一footer住所は既知の陽性。不在の確定には引き続き本文全体の完了が必要。
+      ...(opts.currentEntryScope === true ? { contactCandidates, hasAddress, address, addressAbsent, addressObservationComplete: documentObservationComplete && (!!address || bodyObservationComplete), unclassifiedFrameCount: body.find('iframe,frame,frameset,template[shadowrootmode]').length, scope: 'current_html_plus_structured_organization_signals' } : {}),
       observationComplete: bodyObservationComplete && (!!telephone || !potentialPhone)
     };
   } catch (_) {

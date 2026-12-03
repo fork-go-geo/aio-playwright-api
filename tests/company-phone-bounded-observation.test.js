@@ -134,6 +134,16 @@ if(process.env.CONTACT_DOM_BROWSER === '1') (async()=>{
  assert.equal(h.extractContactSignalsFromHtml_(hiddenAddress.observationHtml,entry,200,{currentEntryScope:true}).address,'','CSS非表示住所は陽性にしない');
  await page.evaluate(()=>document.querySelector('address').className='');
  assert.match(h.extractContactSignalsFromHtml_((await page.evaluate(readDom)).observationHtml,entry,200,{currentEntryScope:true}).address,/東京都千代田区/);
+ // 実機の「除外済みframe 1件＋未分類frame 1件」を再現。既知の住所と不存在の完了は分離する。
+ await page.setContent('<html><title>案内</title><body>'+body+'<footer><address>〒100-0001 東京都千代田区千代田1-1</address></footer><iframe src="about:blank" style="display:none"></iframe><iframe src="about:blank"></iframe></body></html>');
+ d=await page.evaluate(readDom);
+ const framedAddress=h.extractContactSignalsFromHtml_(d.observationHtml,entry,200,{currentEntryScope:true});
+ assert.equal(d.nonRenderedFrameCount,1);assert.equal(framedAddress.unclassifiedFrameCount,1);
+ assert.equal(framedAddress.observationComplete,false);assert.equal(framedAddress.addressAbsent,false);
+ assert.equal(framedAddress.addressObservationComplete,true,'未分類frameがあっても可視footerの既知住所を失わない');
+ await page.evaluate(()=>document.querySelector('footer').remove());
+ const framedAbsent=h.extractContactSignalsFromHtml_((await page.evaluate(readDom)).observationHtml,entry,200,{currentEntryScope:true});
+ assert.equal(framedAbsent.addressObservationComplete,false,'同じframe条件で住所不在の完了を作らない');
  await page.setContent('<html><title>案内</title><body>'+body+'<fixture-notification></fixture-notification></body></html>');
  await page.evaluate(()=>document.querySelector('fixture-notification').attachShadow({mode:'open'}));
  for(const content of ['<div role="alert" aria-live="assertive">電話 03-1234-5678</div>','<div role="alert" aria-live="assertive"><img src="data:,"/></div>','<slot></slot>','<canvas></canvas>','<div> </div>']){
@@ -290,6 +300,13 @@ const footerValue='〒500-8364 岐阜県岐阜市本荘中ノ町8-8-1';
 const footerHtml='<footer><address>'+footerValue+'<br>TEL：058-273-1445</address></footer>';
 const footerScan=entryScan(footerHtml);
 assert.equal(footerScan.address,footerValue);assert.equal(footerScan.addressObservationComplete,true);
+const framedFooterScan=entryScan(footerHtml+'<iframe src="/content"></iframe>');
+assert.equal(framedFooterScan.address,footerValue);assert.equal(framedFooterScan.unclassifiedFrameCount,1);
+assert.equal(framedFooterScan.observationComplete,false);assert.equal(framedFooterScan.addressAbsent,false);
+assert.equal(framedFooterScan.addressObservationComplete,true,'陽性footer住所を未分類frameの全体完了条件で捨てない');
+for(const markup of ['<iframe srcdoc="'+footerHtml.replace(/"/g,'&quot;')+'"></iframe>','<iframe src="/content"></iframe><p>'+footerValue+'</p>',footerHtml+footerHtml+'<iframe src="/content"></iframe>','<div hidden>'+footerHtml+'</div><iframe src="/content"></iframe>']) {
+ const x=entryScan(markup);assert.equal(x.address,'');assert.equal(x.addressObservationComplete,false,'iframe内・本文だけ・複数・非表示住所で陽性完了にしない');
+}
 for(const markup of [
  '<article>'+footerHtml+'</article>','<aside>'+footerHtml+'</aside>','<blockquote>'+footerHtml+'</blockquote>',
  '<main>'+footerHtml+'</main>','<div hidden>'+footerHtml+'</div>','<div aria-hidden="true">'+footerHtml+'</div>',
@@ -299,7 +316,7 @@ for(const markup of [
  '<footer><address>01234567890</address></footer>'
 ]) assert.equal(entryScan(markup).address,'','第三者事例・引用・非表示・複数・番号だけを住所陽性にしない');
 const footerScope=JSON.parse(JSON.stringify(addressOnlyScope));
-Object.assign(footerScope.entry,{address:footerScan.address,addressAbsent:false,addressComplete:true});
+Object.assign(footerScope.entry,{address:framedFooterScan.address,addressAbsent:framedFooterScan.addressAbsent,addressComplete:framedFooterScan.addressObservationComplete,complete:framedFooterScan.observationComplete});
 footerScope.structuredAddressAbsent=false;
 const footerPicked=h.pickBestContactSignals_([],footerScope);
 assert.equal(footerPicked.hasAddress,true);assert.equal(footerPicked.address,footerValue);assert.equal(footerPicked.hasPhone,undefined);
@@ -310,4 +327,12 @@ const footerPhoneScope=JSON.parse(JSON.stringify(footerScope));Object.assign(foo
 assert.equal(h.pickBestContactSignals_([],footerPhoneScope).address,footerValue);assert.equal(h.pickBestContactSignals_([],footerPhoneScope).hasPhone,true);
 const existingAddressScope=JSON.parse(JSON.stringify(footerScope));existingAddressScope.positiveAddress=true;
 assert.equal(h.pickBestContactSignals_([],existingAddressScope),null,'既存JSONLD住所を異なるfooter住所で上書きしない');
+if(process.env.CONTACT_ADDRESS_EVIDENCE_HTML) {
+ const fs=require('node:fs'),saved=fs.readFileSync(process.env.CONTACT_ADDRESS_EVIDENCE_HTML,'utf8');
+ const fixed=h.extractContactSignalsFromHtml_(saved,entry,200,{currentEntryScope:true});
+ const liveShape=h.extractContactSignalsFromHtml_(saved.replace(/<\/body>/i,'<iframe src="/unclassified-widget"></iframe></body>'),entry,200,{currentEntryScope:true});
+ assert(fixed.address);assert.equal(liveShape.address,fixed.address);
+ assert.equal(liveShape.unclassifiedFrameCount,1);assert.equal(liveShape.observationComplete,false);
+ assert.equal(liveShape.addressObservationComplete,true,'保存済みHTMLに実機の残存frame条件を重ねても既知住所を保持');
+}
 console.log('footer address positive identity and unrelated address rejection: PASS');
