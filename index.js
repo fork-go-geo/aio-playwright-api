@@ -4378,6 +4378,9 @@ function extractLegalOperatorInfoFromHtml_(html, sourceUrl, meta = {}) {
         if (!label || !labelRe.test(line)) continue;
         const operatorContext = kind === 'operator' ? operatorLineContext(i) : null;
         const afterLabel = normalizeSubpageJsonLdText(line.replace(new RegExp(`^.*?${label}\\s*[：:：]?\\s*`), ''));
+        // A prose mention of an address is not an address-field label.
+        if (kind === 'address' && line !== label && !new RegExp(`^${label}(?:\\s*[：:]|\\s+)`).test(line) &&
+            !hasJapaneseAddressEvidence(afterLabel)) continue;
         const inlineValue = afterLabel && !genericStopRe.test(afterLabel);
         // A linked label is still explicit when its entire value is plain
         // text in the same block; a whole navigation link never qualifies.
@@ -7164,7 +7167,8 @@ function addDiscoverSubpageCandidate(map, rawUrl, source, origin, reason, source
       source,
       label: label.slice(0, 120),
       navigationScope: rawUrl.navigationScope === true,
-      footerScope: rawUrl.footerScope === true
+      footerScope: rawUrl.footerScope === true,
+      sourceEntryUrl: String(rawUrl.sourceEntryUrl || '')
     }
     : null;
   const addWitness = item => {
@@ -7245,8 +7249,8 @@ function collectOfficialExternalOperatorProfileCandidates_(links, origin) {
   const out = [];
   const seen = new Set();
   const sourceOrigin = String(origin || '');
-  const relationRe = /運営会社|運営元|運営者情報|運営主体|事業者情報|operating\s+company|operator|company\s+(?:info|information|profile)|corporate\s+(?:info|information|profile)/i;
-  const groupRelationRe = /運営会社|運営元|運営者情報|運営主体|事業者情報|operating\s+company|\boperator\b|\bcompany\b|corporate\s+(?:info|information|profile)/i;
+  const relationRe = /^(?:(?:当|本)?サイト(?:の)?|ブランド)?(?:運営会社|運営元|運営者情報|運営主体|事業者情報|operating\s+company|operator|company\s+(?:info|information|profile)|corporate\s+(?:info|information|profile))(?:情報|について|のご紹介)?(?:[：:]\s*.{0,80})?$/i;
+  const groupRelationRe = value => relationRe.test(value) || /^(?:company|corporate)$/i.test(value);
   const add = (raw, source) => {
     if (out.length >= 2 || !raw || !sourceOrigin) return;
     const anchorLabel = normalizeSubpageJsonLdText([raw.text, raw.ariaLabel, raw.title].filter(Boolean).join(' '));
@@ -7255,9 +7259,10 @@ function collectOfficialExternalOperatorProfileCandidates_(links, origin) {
     // the visible heading for its footer/nav group.  Treat that combination
     // as an explicit operator relation, but never promote an ordinary
     // external link without a matching group heading.
-    const anchorHasRelation = relationRe.test(anchorLabel);
-    const groupHasRelation = groupRelationRe.test(groupHeading);
-    const relationLabel = anchorHasRelation ? anchorLabel : groupHeading;
+    const anchorRelationLabel = [raw.text, raw.ariaLabel, raw.title].map(normalizeSubpageJsonLdText).find(value => relationRe.test(value));
+    const anchorHasRelation = !!anchorRelationLabel;
+    const groupHasRelation = groupRelationRe(groupHeading);
+    const relationLabel = anchorHasRelation ? anchorRelationLabel : groupHeading;
     if ((!anchorHasRelation && !groupHasRelation) || !anchorLabel) return;
     const rawUrl = raw.href || raw.url || '';
     let url = normalizeDiscoverSubpageUrl(rawUrl, '', { allowCategory: false });
@@ -8019,7 +8024,7 @@ async function collectDiscoverLinksFromPage(page) {
     const groupHeadingFor = (a) => {
       const relationRe = /運営会社|運営元|運営者情報|運営主体|事業者情報|operating\s+company|\boperator\b|\bcompany\b/i;
       const compactLabel = el => {
-        if (!el || el.contains(a) || el.querySelector('a,button,input,ul,ol,dl,section,nav')) return '';
+        if (!el || el.contains(a) || el.matches('ul,ol,dl,section,nav') || el.querySelector('a,button,input,ul,ol,dl,section,nav')) return '';
         const value = clean(el.innerText || el.textContent || '');
         return value.length <= 80 && relationRe.test(value) ? value : '';
       };
@@ -8298,6 +8303,8 @@ async function discoverSubpageCandidatesLightData_(topUrl, origin, limit, opts =
       score: item.score,
       reason: item.reason,
       operatorRelationSourceOrigin: item.operatorRelationSourceOrigin || String(origin || ''),
+      entryKey: String(topUrl || ''),
+      sourceRunId: String(opts.sourceRunId || ''),
       operatorIdentityNavigationWitnesses: Array.isArray(item.operatorIdentityNavigationWitnesses)
         ? item.operatorIdentityNavigationWitnesses.map(witness => Object.assign({}, witness)) : []
     }))
@@ -12076,7 +12083,8 @@ function buildExplicitOperatorIdentityRelationEvidenceV1_(candidate) {
 // name in the company-profile scope.
 function isCorroboratedCorporateSameOriginCompanyProfileRelationV1_(candidate, opts = {}) {
   if (!candidate || typeof candidate !== 'object') return false;
-  if (String(opts.siteMode || '').toLowerCase() !== 'corporate') return false;
+  const corporate = String(opts.siteMode || '').toLowerCase() === 'corporate';
+  if (!corporate && !['generic','saas','ec','media','shop_facility'].includes(String(opts.siteMode || '').toLowerCase())) return false;
   if (candidate.officialExternalOperatorProfile === true || candidate.officialSameOriginOperatorProfile === true) return false;
   if (candidate.operatorIdentityEntityConflict === true || candidate.operatorIdentityMixedEntity === true) return false;
   if (opts.currentRunFetched !== true || opts.companyProfileScope !== true || opts.provenanceCandidateUrl !== String(candidate.url || '')) return false;
@@ -12111,13 +12119,30 @@ function isCorroboratedCorporateSameOriginCompanyProfileRelationV1_(candidate, o
     isExplicitCompanyProfileLabelV1_(candidate.label || candidate.operatorRelationLabel || candidate.operatorRelationAnchorLabel || '') &&
     isCompanyProfileRouteV1_(candidatePath) &&
     !!normalizeSubpageJsonLdText(identity.address || '');
+  if (!corporate) {
+    // Root-site identity only: never extend the corporate shortcut to an
+    // individual service/store path, stale run, or one overlapping landmark.
+    const run = String(opts.sourceRunId || '');
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(run) ||
+        candidate.sourceRunId !== run || !normalizeSubpageJsonLdText(identity.address) || !navWitness) return false;
+    try {
+      const entry = new URL(opts.entryKey), discoveredEntry = new URL(candidate.entryKey);
+      if (entry.protocol !== 'https:' || entry.origin !== sourceOrigin || entry.pathname !== '/' || entry.search || entry.hash ||
+          entry.username || entry.password || discoveredEntry.href !== entry.href) return false;
+      const scoped = witnesses.filter(w => isCompanyWitness(w) && w.sourceEntryUrl === entry.href);
+      return scoped.some(w => w.source === 'nav' && w.navigationScope === true && w.footerScope !== true) &&
+        scoped.some(w => w.source === 'footer' && w.footerScope === true); // A separate top-nav witness prevents double-counting footer/nav.
+    } catch (_) { return false; }
+  }
   return (navWitness && footerWitness) || navOnlyExplicitCompanyProfile;
 }
 
-function buildObservedCompanyProfileRelationEvidenceV1_(candidate, page, identity, siteMode) {
+function buildObservedCompanyProfileRelationEvidenceV1_(candidate, page, identity, siteMode, context = {}) {
   if (candidate && candidate.unconfirmedFooterProfileCandidate === true) return null;
   return buildExplicitOperatorIdentityRelationEvidenceV1_(candidate, {
     siteMode,
+    sourceRunId: context.sourceRunId,
+    entryKey: context.entryKey,
     currentRunFetched: !!(page && page.ok === true),
     companyProfileScope: !!(identity && identity.scope === 'company_profile_page'),
     observedIdentity: identity || null,
@@ -13094,6 +13119,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
       : await discoverSubpageCandidatesLightData_(normalized.topUrl, normalized.origin, 20, {
         siteMode,
         executionAuth: opts.executionAuth || null,
+        sourceRunId: opts.sourceRunId,
           page: opts && opts.page,
           context: opts && opts.context,
           reuseBrowser: reusePageForDiscover || reuseContextForObserve
@@ -13773,7 +13799,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
       operatorIdentityProbe.firstProbeFormalRecord = rawOperatorIdentity && rawOperatorIdentity.hasOperatorInfo === true;
       if (rawOperatorIdentity) {
       const normalizedOperatorIdentity = normalizeOperatorIdentityInfo_(rawOperatorIdentity, operatorProbeSourceType, {
-        relationEvidence: buildObservedCompanyProfileRelationEvidenceV1_(operatorCandidate, operatorPage, rawOperatorIdentity, siteMode)
+        relationEvidence: buildObservedCompanyProfileRelationEvidenceV1_(operatorCandidate, operatorPage, rawOperatorIdentity, siteMode, {sourceRunId: opts.sourceRunId, entryKey: normalized.topUrl})
       });
       operatorIdentityPrimaryProbeAuditContext = buildOperatorIdentityProbeAuditContextV1_(
         operatorCandidate, operatorProbeSourceType, operatorPage, rawOperatorIdentity, normalizedOperatorIdentity, opts
@@ -13870,7 +13896,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
             : fallbackPage.operatorIdentityInfo);
           if (rawOperatorIdentity) {
             const normalizedFallbackIdentity = normalizeOperatorIdentityInfo_(rawOperatorIdentity, fallbackSourceType, {
-              relationEvidence: buildObservedCompanyProfileRelationEvidenceV1_(fallbackCandidate, fallbackPage, rawOperatorIdentity, siteMode)
+              relationEvidence: buildObservedCompanyProfileRelationEvidenceV1_(fallbackCandidate, fallbackPage, rawOperatorIdentity, siteMode, {sourceRunId: opts.sourceRunId, entryKey: normalized.topUrl})
             });
             operatorIdentityFallbackProbeAuditContext = buildOperatorIdentityProbeAuditContextV1_(
               fallbackCandidate, fallbackSourceType, fallbackPage, rawOperatorIdentity, normalizedFallbackIdentity, opts
@@ -13963,7 +13989,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
             return { identity, normalized: null, outcome: 'conflict' };
           }
           const normalized = identity && normalizeOperatorIdentityInfo_(identity, 'company_profile', {
-            relationEvidence: relationEvidence || buildObservedCompanyProfileRelationEvidenceV1_(operatorCandidate, page, identity, siteMode)
+            relationEvidence: relationEvidence || buildObservedCompanyProfileRelationEvidenceV1_(operatorCandidate, page, identity, siteMode, {sourceRunId: opts.sourceRunId, entryKey: topUrl})
           });
           if (normalized) {
             normalized.operatorIdentityFieldExtractionAuditV1 = identity.operatorIdentityFieldExtractionAuditV1 || null;

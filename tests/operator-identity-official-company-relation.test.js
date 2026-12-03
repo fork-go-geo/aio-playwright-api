@@ -150,3 +150,24 @@ const transport = routes => async url => {
 
   console.log('operator identity official company relation fixtures: PASS');
 })().catch(error => { console.error(error); process.exitCode = 1; });
+
+// Descriptive advertising prose is not an operator-relation heading or label.
+for (const source of ['allLinks','navLinks','footerLinks','operatorRelationLinks']) {
+  for (const text of ['国内最大手のケーブルテレビ 運営会社','地域の施設を支援する運営会社']) {
+    assert.deepStrictEqual(hooks.collectOfficialExternalOperatorProfileCandidates_({[source]:[
+      {href:'https://advertiser.fixture.invalid/promo/',text:'申し込む',groupHeading:text},
+      {href:'https://advertiser.fixture.invalid/promo/other',text,groupHeading:''}
+    ]},'https://brand.fixture.invalid'), []);
+  }
+}
+const proseAddress = hooks.extractLegalOperatorInfoFromHtml_('<main><p>住所や建物によっては利用いただけない場合があります。</p></main>', 'https://fixture.invalid/company/', {sourceType:'company_profile',highConfidenceCompanyProfile:true});
+assert.equal(proseAddress.hasAddress,false,'address disclaimer is not a field');
+console.log('advertisement relation and address prose boundary PASS');
+
+for (const label of ['運営会社','運営会社について','本サイトの運営会社','Operating company','運営会社：検証組織']) {
+  const matches = hooks.collectOfficialExternalOperatorProfileCandidates_({allLinks:[{
+    href:'https://operator.fixture.invalid/company/',text:label,ariaLabel:label,title:label
+  }]},'https://brand.fixture.invalid');
+  assert.equal(matches.length,1,'duplicated accessible labels remain valid');
+  assert.equal(matches[0].operatorRelationLabel,label);
+}

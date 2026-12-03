@@ -118,6 +118,12 @@ async function collect(page, html) {
       fixture: 'operator_identity_link_collection_integration_v1',
       cases: { before500: true, after500: true, after1200: true, navFooter: true, externalRelation: true, unlabeledExcluded: true, formalRecord: true }
     }));
+
+    // A descriptive subscription advertisement is not an operator group.
+    for (const wrapper of ['dl','span']) {
+      const ad = await collect(page, `<main><div><${wrapper}>国内最大手のケーブルテレビ 運営会社</${wrapper}><div><a href="https://advertiser.fixture.invalid/promo/">申し込む</a></div></div></main>`);
+      assert.equal(hooks.collectOfficialExternalOperatorProfileCandidates_(ad,origin).length,0);
+    }
   } finally {
     await browser.close();
   }

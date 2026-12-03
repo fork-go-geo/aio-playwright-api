@@ -235,3 +235,28 @@ const response = (status, text) => ({
   assert.equal(navOnlyPathRecord.identityEvidenceV1.candidateSourceUrl, navOnlyPathRecord.provenance.candidateSourceUrl);
   console.log('operator identity corporate same-origin relation fixtures: PASS');
 })().catch(error => { console.error(error); process.exitCode = 1; });
+
+// Non-corporate root entries need explicit current-run entry identity and
+// two independent company-information navigation witnesses.
+const rootRun = '11111111-1111-4111-8111-111111111111';
+const rootContext = { entryKey: entryOrigin + '/', sourceRunId: rootRun };
+const rootCandidate = candidate({ ...rootContext, operatorIdentityNavigationWitnesses:
+  candidate().operatorIdentityNavigationWitnesses.map(w => ({...w, sourceEntryUrl: entryOrigin + '/'})) });
+const rootEvidence = (c = rootCandidate, i = identity(), context = rootContext, mode = 'saas', page = {ok:true}) =>
+  hooks.buildObservedCompanyProfileRelationEvidenceV1_(c, page, i, mode, context);
+for (const mode of ['saas','ec','media','shop_facility','generic']) assert.ok(rootEvidence(rootCandidate,identity(),rootContext,mode), mode);
+assert.equal(rootEvidence({...rootCandidate, sourceRunId:'22222222-2222-4222-8222-222222222222'}), null);
+assert.equal(rootEvidence(rootCandidate,identity(),{...rootContext,sourceRunId:''}), null);
+assert.equal(rootEvidence({...rootCandidate,entryKey:entryOrigin+'/store/'}), null);
+assert.equal(rootEvidence(rootCandidate,identity(),{...rootContext,entryKey:entryOrigin+'/store/'}), null);
+assert.equal(rootEvidence({...rootCandidate,operatorIdentityNavigationWitnesses:rootCandidate.operatorIdentityNavigationWitnesses.slice(0,1)}), null);
+assert.equal(rootEvidence({...rootCandidate,operatorIdentityNavigationWitnesses:rootCandidate.operatorIdentityNavigationWitnesses.map(w=>({...w,sourceEntryUrl:entryOrigin+'/other/'}))}), null);
+assert.equal(rootEvidence({...rootCandidate,operatorIdentityNavigationWitnesses:rootCandidate.operatorIdentityNavigationWitnesses.map(w=>({...w,navigationScope:true,footerScope:true}))}), null);
+assert.equal(rootEvidence(rootCandidate,identity({conflict:true})), null);
+assert.equal(rootEvidence(rootCandidate,identity({address:''})), null);
+assert.equal(rootEvidence(rootCandidate,identity({sourceUrl:'https://other.fixture.invalid/company/'})), null);
+assert.equal(rootEvidence(rootCandidate,identity(),rootContext,'saas',{ok:false}), null);
+assert.equal(rootEvidence(rootCandidate,identity(),rootContext,'invalid'), null);
+console.log('root current-run relation boundary PASS');
+
+assert.ok(rootEvidence({...rootCandidate,operatorIdentityNavigationWitnesses:rootCandidate.operatorIdentityNavigationWitnesses.map(w=>w.source==='footer'?{...w,navigationScope:true}:w)}),'separate top nav plus footer-contained nav is independent');
