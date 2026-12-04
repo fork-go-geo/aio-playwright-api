@@ -33,6 +33,15 @@ for(const pair of [corporatePair.map(x=>({...x,visible:false})),corporatePair.sl
  corporatePair.concat(corporatePair.map(x=>({...x,href:'https://second.fixture.invalid/'})))]){
  assert.equal(h.collectOfficialExternalOperatorProfileCandidates_({allLinks:pair},origin).length,0);
 }
+// 折り畳みナビは可視フッターの同一リンクの発見補助に限る。
+const collapsedPair=corporatePair.map(x=>x.footerScope?x:{...x,visible:false});
+assert.equal(h.collectOfficialExternalOperatorProfileCandidates_({allLinks:collapsedPair},origin).length,1);
+assert.equal(h.collectOfficialExternalOperatorProfileCandidates_({allLinks:collapsedPair.map(x=>({...x,visible:false}))},origin).length,0);
+const serviceName={url:origin+'/service/company-helpdesk',label:'ITヘルプデスクサービス',source:'nav',sources:['nav','footer'],score:100};
+assert.equal(h.buildOperatorIdentityProbeSelectionPlan_([serviceName], 'saas',2).selected.length,0,'company in a service path is not a company label');
+const directLinks=h.collectExplicitCompanyProfileDetailLinksFromHtml_('<a href="/profile/group/other/profile">会社概要</a><a href="/profile/about">運営企業について</a>',company);
+assert.equal(directLinks.length,1);assert.equal(directLinks[0].url,company+'profile/about');
+assert.equal(h.collectExplicitCompanyProfileDetailLinksFromHtml_('<a href="/profile/group/other/profile">会社概要</a>',company).length,0);
 (async()=>{
  for(const kind of ['normal','failed_landing','failed_detail','wrong_entry','missing_run','wrong_detail_origin','header_normal','header_wrong_company','header_failed_detail','header_wrong_entry','header_missing_run','header_width','header_width_wrong_company']){
   const sourceEntry=kind.endsWith('wrong_entry')?origin+'/other':entry;
@@ -81,6 +90,25 @@ for(const pair of [corporatePair.map(x=>({...x,visible:false})),corporatePair.sl
   assert.equal(info.provenance.candidateSourceUrl,finalUrl);assert.equal(info.provenance.sourceRunId,runId);assert.equal(info.provenance.sourceEntryUrl,entry);
   assert.equal(signals.operatorIdentityObservationV1.scopeComplete,true);
   if(process.env.OPERATOR_BOUNDARY_OUTPUT_DIR)fs.writeFileSync(path.join(process.env.OPERATOR_BOUNDARY_OUTPUT_DIR,source+'-'+stage+'.json'),JSON.stringify(signals,null,2));
+ }
+ if(process.env.OPERATOR_CANON_EVIDENCE_DIR){
+  const dir=process.env.OPERATOR_CANON_EVIDENCE_DIR,entry='https://canon.jp/biz/solution/bizsupport/bpo/lineup/company-helpdesk',root='https://corporate.jp.canon/';
+  const links=JSON.parse(fs.readFileSync(path.join(dir,'entry-links.json')));
+  // CSSで折り畳まれるナビの実表示条件も再現する。
+  links.allLinks=links.allLinks.map(x=>x.navigationScope&&!x.footerScope?{...x,visible:false}:x);
+  const cs=h.collectOfficialExternalOperatorProfileCandidates_(links,'https://canon.jp');
+  const plan=h.buildOperatorIdentityProbeSelectionPlan_(cs,'saas',2);
+  assert.equal(plan.selected.length,1);assert.equal(plan.selected[0].url,root);
+  const discovered={candidates:[],totalCandidates:0,sourceSummary:{},errors:[],operatorIdentityCandidates:plan.selected,operatorIdentityAuditCandidates:cs,operatorIdentitySelectionPlan:plan};
+  const calls=[],signals={};
+  const docs=new Map([[root,fs.readFileSync(path.join(dir,'canon-corporate.html'),'utf8')],[root+'profile/about',fs.readFileSync(path.join(dir,'canon-profile.html'),'utf8')]]);
+  await runtime.exports.runFixture(discovered,async(urls,opts)=>({pages:urls.map(url=>{assert.ok(docs.has(url),'unrecorded URL '+url);calls.push(url);return h.parseSubpageJsonLdLightHtml(url,url,200,docs.get(url),'saas',opts);})}),signals,entry,{siteMode:'saas',maxObserve:5,lightBudget:h.createLightRequestBudget_(Date.now()),sourceRunId:runId,entryKey:entry});
+  assert.deepEqual(calls,[root,root+'profile/about']);
+  assert.equal(signals.trustSignals.operatorIdentityInfo.companyName,'キヤノンマーケティングジャパン株式会社');
+  assert.equal(signals.trustSignals.operatorIdentityInfo.address,'東京都港区港南2-16-6');
+  assert.equal(signals.trustSignals.operatorIdentityInfo.hasOperatorInfo,false,'会社情報だけで正式関係を捏造しない');
+  assert.equal(signals.trustSignals.operatorIdentityInfo.provenance.sourceRunId,runId);
+  fs.writeFileSync(path.join(dir,'canon-operator-replay.json'),JSON.stringify(signals,null,2));
  }
  console.log('footer profile integration PASS');
 })().catch(e=>{console.error(e);process.exitCode=1});

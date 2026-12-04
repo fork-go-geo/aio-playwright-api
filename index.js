@@ -284,7 +284,7 @@ function looksLikeSitemapXml_(text, contentType) {
 
 async function discoverSitemapFromOrigin_(origin, fetchText, options = {}) {
   const normalizedOrigin = String(origin || '').replace(/\/+$/, '');
-  const result = {
+  const result = Object.assign(options.progress || {}, {
     checked: false,
     exists: null,
     url: null,
@@ -293,46 +293,72 @@ async function discoverSitemapFromOrigin_(origin, fetchText, options = {}) {
     checkedUrls: [],
     robotsTxtUrl: normalizedOrigin ? `${normalizedOrigin}/robots.txt` : null,
     robotsHttpStatus: null,
-    robotsSitemapUrls: []
-  };
+    robotsSitemapUrls: [],
+    responses: [],
+    failures: []
+  });
   if (!normalizedOrigin || typeof fetchText !== 'function') return result;
 
   const timeoutMs = Number(options.timeoutMs || 1500);
+  const deadlineAt = Number(options.deadlineAt || 0);
+  const fetchWithinBudget = async (url) => {
+    const remaining = deadlineAt ? deadlineAt - Date.now() : timeoutMs;
+    if (remaining <= 0) return { ok:false, status:null, errorMessage:'deadline_exceeded' };
+    try { return await fetchText(url, Math.max(1, Math.min(timeoutMs, remaining)), 'GET'); }
+    catch (error) { return { ok:false, status:null, errorMessage:String(error && error.message || error) }; }
+  };
+  const recordFailure = (url, response) => {
+    const status = response && typeof response.status === 'number' ? response.status : null;
+    if (!(response && response.ok) && status !== 404 && status !== 410) {
+      result.failures.push({ url, httpStatus:status, reason:String(response && (response.errorMessage || response.error) || 'http_' + status).slice(0,160) });
+    }
+  };
   const robotsUrl = `${normalizedOrigin}/robots.txt`;
-  const robots = await fetchText(robotsUrl, timeoutMs, 'GET');
+  // 呼出元が同一run/entryを照合したrobotsだけを再利用する。
+  const robots = options.robots || await fetchWithinBudget(robotsUrl);
   result.robotsHttpStatus = robots && typeof robots.status === 'number' ? robots.status : null;
+  recordFailure(robotsUrl, robots);
 
   const candidates = [];
   if (robots && robots.ok) {
-    result.robotsSitemapUrls = extractSitemapUrlsFromRobotsTxt_(robots.text || '', normalizedOrigin);
-    result.robotsSitemapUrls.forEach((u) => candidates.push({ url: u, method: 'robots_txt' }));
+    result.robotsSitemapUrls = Array.isArray(robots.sitemapUrls)
+      ? robots.sitemapUrls.slice() : extractSitemapUrlsFromRobotsTxt_(robots.text || '', normalizedOrigin);
+    result.robotsSitemapUrls.forEach((url) => candidates.push({ url, method:'robots_txt' }));
   }
-
-  SITEMAP_DISCOVERY_PATHS.forEach((path) => {
-    candidates.push({ url: normalizedOrigin + path, method: 'common_path' });
-  });
+  SITEMAP_DISCOVERY_PATHS.forEach((path) => candidates.push({ url:normalizedOrigin + path, method:'common_path' }));
 
   const seen = new Set();
   for (const candidate of candidates) {
     const targetUrl = candidate && candidate.url;
     if (!targetUrl || seen.has(targetUrl)) continue;
     seen.add(targetUrl);
-    result.checked = true;
+    if (deadlineAt && Date.now() >= deadlineAt) {
+      result.failures.push({ url:targetUrl, httpStatus:null, reason:'deadline_exceeded' });
+      break;
+    }
     result.checkedUrls.push(targetUrl);
-    const res = await fetchText(targetUrl, timeoutMs, 'GET');
+    const res = await fetchWithinBudget(targetUrl);
     const status = res && typeof res.status === 'number' ? res.status : null;
     if (result.httpStatus === null) result.httpStatus = status;
-    if (res && res.ok && looksLikeSitemapXml_(res.text || '', res.contentType || '')) {
+    const validXml = !!(res && res.ok && looksLikeSitemapXml_(res.text || '', res.contentType || ''));
+    result.responses.push({ url:targetUrl, httpStatus:status, validXml });
+    if (validXml) {
+      result.checked = true;
       result.exists = true;
       result.url = targetUrl;
       result.httpStatus = status;
       result.discoveryMethod = candidate.method;
       return result;
     }
+    recordFailure(targetUrl, res);
   }
 
-  result.exists = false;
-  result.discoveryMethod = result.checked ? 'not_found' : 'not_checked';
+  result.checked = result.checkedUrls.length > 0 && result.failures.length === 0;
+  result.exists = result.checked ? false : null;
+  // 一部404やXML以外の200を、探索全体の有無判定に流用させない。
+  if (!result.checked || (result.httpStatus !== 404 && result.httpStatus !== 410)) result.httpStatus = null;
+  result.observationLimited = !result.checked;
+  result.discoveryMethod = result.checked ? 'not_found' : (result.failures.length ? 'incomplete' : 'not_checked');
   return result;
 }
 
@@ -348,6 +374,8 @@ function attachSitemapDiscoveryToGeoSignals_(geoSignalsV1, sitemapDiscovery) {
     sitemapXmlUrl: sitemapDiscovery.url || null,
     sitemapDiscoveryMethod: sitemapDiscovery.discoveryMethod || 'not_checked',
     sitemapCheckedUrls: checkedUrls,
+    sitemapCheckedResponses: Array.isArray(sitemapDiscovery.responses) ? sitemapDiscovery.responses.slice(0, 10) : [],
+    sitemapFetchFailures: Array.isArray(sitemapDiscovery.failures) ? sitemapDiscovery.failures.slice(0, 10) : [],
     sitemapHttpStatus: Object.prototype.hasOwnProperty.call(sitemapDiscovery, 'httpStatus') ? sitemapDiscovery.httpStatus : null
   };
 
@@ -3459,7 +3487,7 @@ function evaluateBoundedOperatorIdentityProbeCandidate_(candidate) {
   // canonical-site-context inference was centralized. This is only a fetch
   // permission on a rendered nav/footer link; the fetched page must still
   // yield the existing formal company-profile record before it is positive.
-  const explicitCompanyOrOperatorLabel = isOrganizationInformationContext_(strict.url, strict.label) || /\boperator\b/i.test(strict.label);
+  const explicitCompanyOrOperatorLabel = isExplicitCompanyProfileLabelV1_(strict.label) || /\boperator\b/i.test(strict.label);
   const explicitLegalLink = isLegalOperatorCandidateText_(strict.label) || isLegalOperatorCandidatePath_(strict.url);
   // External destinations retain their existing explicit-relation gate.  A
   // same-origin human-facing label may use this limited fallback because the
@@ -4603,6 +4631,9 @@ function collectExplicitCompanyProfileDetailLinksFromHtml_(html, rootUrl) {
   const isSafeHtmlTarget = target => {
     if (!target || !/^https?:$/.test(target.protocol) || target.origin !== root.origin) return false;
     const path = String(target.pathname || '');
+    // Do not borrow a subsidiary/store profile from a site's global menu.
+    const entityScope = path.match(/^(.*\/(?:group|subsidiaries|affiliates|stores|branches)\/[^/]+)(?:\/|$)/i);
+    if (entityScope && !(root.pathname === entityScope[1] || root.pathname.startsWith(entityScope[1] + '/'))) return false;
     if (!path || /\.(?:pdf|docx?|xlsx?|pptx?|zip|rar|7z|jpe?g|png|gif|webp|svg|mp[34]|avi|mov|css|js)(?:$|\/)/i.test(path)) return false;
     return true;
   };
@@ -4618,6 +4649,11 @@ function collectExplicitCompanyProfileDetailLinksFromHtml_(html, rootUrl) {
     const rootParts = parts(root.pathname);
     const targetParts = parts(target.pathname);
     const companyIndex = rootParts.findIndex(part => /^(?:company|corporate|about)(?:\.(?:html?|htm))?$/i.test(part));
+    // A corporate root may link directly to a two-segment profile/about page.
+    // This is only a same-origin fetch hint; the existing field/relation gates remain.
+    if (rootParts.length === 0 && targetParts.length === 2 &&
+        /^(?:company|corporate|profile|about)$/i.test(targetParts[0]) &&
+        /^(?:about|profile|overview|outline|company[-_]?profile|company[-_]?info(?:rmation)?)(?:\.html?)?$/i.test(targetParts[1])) return true;
     if (companyIndex < 0 || targetParts.length !== companyIndex + 2) return false;
     if (rootParts.slice(0, companyIndex).join('/') !== targetParts.slice(0, companyIndex).join('/')) return false;
     const rootSection = rootParts[companyIndex].replace(/\.(?:html?|htm)$/i, '').toLowerCase();
@@ -7321,14 +7357,16 @@ function collectOfficialExternalOperatorProfileCandidates_(links, origin) {
     const corporateLinks = (links && links.allLinks || []).filter(link => {
       try {
         const target = new URL(link.href), entry = new URL(link.sourceEntryUrl);
-        return link.visible === true && companyLabel.test(normalizeSubpageJsonLdText(link.text)) && entry.origin === sourceOrigin &&
+        // A collapsed global menu is only corroboration for the visible footer link,
+        // never independent identity evidence or permission to crawl arbitrary hidden links.
+        return (link.visible === true || (link.navigationScope === true && link.footerScope !== true)) && companyLabel.test(normalizeSubpageJsonLdText(link.text)) && entry.origin === sourceOrigin &&
           entry.protocol === 'https:' && target.protocol === 'https:' && target.origin !== entry.origin &&
           target.pathname === '/' && !target.search && !target.hash && !target.username && !target.password &&
           !isBlockedSubpageJsonLdHost(target.hostname);
       } catch (_) { return false; }
     });
     const corporateRoots = [...new Set(corporateLinks.map(link => link.href))];
-    const corporateFooter = corporateRoots.length === 1 && corporateLinks.find(link => link.footerScope === true &&
+    const corporateFooter = corporateRoots.length === 1 && corporateLinks.find(link => link.visible === true && link.footerScope === true &&
       corporateLinks.some(nav => nav.href === link.href && nav.sourceEntryUrl === link.sourceEntryUrl && nav.navigationScope === true && nav.footerScope !== true));
     const logos = (links && links.footerLinks || []).concat((links && links.navLinks || []).filter(link => link.headerBrandCompanyName)).filter(link => {
       try {
@@ -17021,6 +17059,7 @@ function buildAiPolicyTrustSignalV1_(origin, observations = {}) {
   const all = [robots, llmsTxt, llmsFullTxt];
   const observationComplete = all.every((item) => item.checked === true && !item.fetchError && item.timeout !== true);
   const robotsText = robots.hasValidContent && observations.robots ? String(observations.robots.text || '') : '';
+  robots.sitemapUrls = extractSitemapUrlsFromRobotsTxt_(robotsText, base);
   const botTokens = ['GPTBot', 'Google-Extended', 'CCBot', 'ClaudeBot', 'PerplexityBot', 'Applebot-Extended'];
   const robotsAiBotHintTokens = botTokens.filter((token) => new RegExp(`(^|[^A-Za-z0-9_-])${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^A-Za-z0-9_-]|$)`, 'i').test(robotsText));
   const robotsAiBotHints = robots.hasValidContent ? robotsAiBotHintTokens.length > 0 : null;
@@ -17046,7 +17085,7 @@ function buildAiPolicyTrustSignalV1_(origin, observations = {}) {
   };
 }
 
-async function collectAiPolicyTrustSignalV1_(pageUrl, timeoutMs = 1500, executionAuth = null) {
+async function collectAiPolicyTrustSignalV1_(pageUrl, timeoutMs = 1500, executionAuth = null, identity = {}) {
   let origin = '';
   try { origin = new URL(String(pageUrl || '')).origin; } catch (_) {}
   if (!origin || typeof fetch !== 'function') {
@@ -17076,7 +17115,9 @@ async function collectAiPolicyTrustSignalV1_(pageUrl, timeoutMs = 1500, executio
     fetchText(`${origin}/llms.txt`),
     fetchText(`${origin}/llms-full.txt`)
   ]);
-  return buildAiPolicyTrustSignalV1_(origin, { robots, llmsTxt, llmsFullTxt });
+  return Object.assign(buildAiPolicyTrustSignalV1_(origin, { robots, llmsTxt, llmsFullTxt }), {
+    sourceRunId:String(identity.sourceRunId || ''), sourceEntryUrl:String(pageUrl || '')
+  });
 }
 
 function attachAiPolicyTrustSignalToGeoSignalsV1_(geoSignalsV1, signal) {
@@ -22482,6 +22523,7 @@ async function collectLightPostCoverageSupplementals_(page, finalUrl, options = 
   const hasProductJsonLd = options && options.hasProductJsonLd === true;
   if (lightBudget) lightBudget.activeStage = 'post_coverage_supplemental';
 
+  const sitemapProgress = {};
   const sitemapTask = await runLightSupplementalBudgetTask_(
     lightBudget,
     'sitemap_discovery',
@@ -22490,6 +22532,15 @@ async function collectLightPostCoverageSupplementals_(page, finalUrl, options = 
       let origin = '';
       try { origin = new URL(String(finalUrl || '')).origin; } catch (_) {}
       if (!origin) return buildLightSitemapDiscoveryUnavailable_('not_checked');
+      const policy = options.aiPolicy;
+      const priorRobots = policy && policy.robots;
+      const reuseRobots = policy && policy.authority === 'cloud_run_geoSignalsV1_trustSignals_aiPolicy_v1' &&
+        String(options.sourceRunId || '') !== '' && policy.sourceRunId === options.sourceRunId &&
+        policy.sourceEntryUrl === String(finalUrl || '') && policy.sourceUrl === origin && priorRobots &&
+        priorRobots.sourceUrl === `${origin}/robots.txt` && priorRobots.checked === true &&
+        !priorRobots.fetchError && priorRobots.timeout !== true && priorRobots.serverError !== true &&
+        (priorRobots.httpStatus === 200 || priorRobots.httpStatus === 404 || priorRobots.httpStatus === 410) &&
+        Array.isArray(priorRobots.sitemapUrls);
       const fetchTextWithPageRequest = async (targetUrl, requestTimeoutMs = timeoutMs) => {
         try {
           const response = await safePageRequestGetV1_(page, targetUrl, {
@@ -22506,7 +22557,10 @@ async function collectLightPostCoverageSupplementals_(page, finalUrl, options = 
           return { ok: false, status: null, text: '', contentType: '', errorMessage: String(e && (e.message || e) || '').slice(0, 160) };
         }
       };
-      return discoverSitemapFromOrigin_(origin, fetchTextWithPageRequest, { timeoutMs });
+      return discoverSitemapFromOrigin_(origin,
+        reuseRobots ? (url, ms) => fetchDiscoverSubpageText(url, ms, options.executionAuth || null) : fetchTextWithPageRequest,
+        { timeoutMs:Math.min(1500, timeoutMs), deadlineAt:Date.now() + Math.max(1, timeoutMs - 50), progress:sitemapProgress,
+          robots:reuseRobots ? { ok:priorRobots.httpStatus === 200, status:priorRobots.httpStatus, sitemapUrls:priorRobots.sitemapUrls } : null });
     },
     {
       reserveMs: LIGHT_RESPONSE_CLEANUP_RESERVE_MS,
@@ -22515,7 +22569,13 @@ async function collectLightPostCoverageSupplementals_(page, finalUrl, options = 
   );
   const sitemapDiscovery = sitemapTask.state === 'completed' && sitemapTask.value
     ? sitemapTask.value
-    : buildLightSitemapDiscoveryUnavailable_(sitemapTask.state);
+    : Object.assign({}, sitemapProgress, buildLightSitemapDiscoveryUnavailable_(sitemapTask.state), {
+      checkedUrls:Array.isArray(sitemapProgress.checkedUrls) ? sitemapProgress.checkedUrls.slice() : [],
+      robotsTxtUrl:sitemapProgress.robotsTxtUrl || null, robotsHttpStatus:sitemapProgress.robotsHttpStatus == null ? null : sitemapProgress.robotsHttpStatus,
+      robotsSitemapUrls:Array.isArray(sitemapProgress.robotsSitemapUrls) ? sitemapProgress.robotsSitemapUrls.slice() : [],
+      responses:Array.isArray(sitemapProgress.responses) ? sitemapProgress.responses.slice() : [],
+      failures:Array.isArray(sitemapProgress.failures) ? sitemapProgress.failures.slice() : []
+    });
 
   let productSpecTask = { state: 'completed', value: null, timeoutMs: 0 };
   if (shouldCollectProductSpec) {
@@ -27532,7 +27592,7 @@ async function scrapeOnce(req, res, lightBudget = null, scrapeOptions = {}) {
         retryAttempted: Number(scrapeOptions && scrapeOptions.attemptIndex || 1) > 1,
         retrySucceeded: Number(scrapeOptions && scrapeOptions.attemptIndex || 1) > 1
       });
-      attachAiPolicyTrustSignalToGeoSignalsV1_(geoSignalsV1, await collectAiPolicyTrustSignalV1_(finalUrl || urlToFetch, 1500, executionAuth));
+      attachAiPolicyTrustSignalToGeoSignalsV1_(geoSignalsV1, await collectAiPolicyTrustSignalV1_(finalUrl || urlToFetch, 1500, executionAuth, { sourceRunId:runId }));
       // attachCoverageSignalsToGeoSignalsLight_ rebuilds coverageSignals below.
       // Retain this completed Cloud Run observation and re-attach it afterwards
       // so both the coverage and coverageSignals authority paths survive.
@@ -27662,6 +27722,8 @@ async function scrapeOnce(req, res, lightBudget = null, scrapeOptions = {}) {
       const bodyObserved = observed.body || {};
       const postCoverageSupplementals = await collectLightPostCoverageSupplementals_(page, finalUrl || urlToFetch, {
         lightBudget: signalsFirstLight ? lightBudget : null,
+        aiPolicy:geoSignalsV1 && geoSignalsV1.trustSignals && geoSignalsV1.trustSignals.aiPolicy,
+        sourceRunId:runId, executionAuth,
         shouldCollectProductSpec: !balancedShortFastResponse,
         hasProductJsonLd: !!(geoSignalsV1 && geoSignalsV1.structuredData && geoSignalsV1.structuredData.hasProductJsonLd)
       });

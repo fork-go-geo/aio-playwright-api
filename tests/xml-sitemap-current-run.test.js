@@ -1,0 +1,39 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const hooks=require('../index.js').__lightBudgetTestHooks;
+const source=fs.readFileSync(require.resolve('../index.js'),'utf8');
+const context={URL,Date,setTimeout,clearTimeout,AbortController};vm.createContext(context);
+vm.runInContext(source.slice(source.indexOf('const SITEMAP_DISCOVERY_PATHS ='),source.indexOf('function attachSitemapDiscoveryToGeoSignals_')),context);
+Object.assign(context,{runLightSupplementalBudgetTask_:hooks.runLightSupplementalBudgetTask_,getLightSupplementalDiagnosticFlags_:hooks.getLightSupplementalDiagnosticFlags_,buildLightSitemapDiscoveryUnavailable_:hooks.buildLightSitemapDiscoveryUnavailable_,LIGHT_SITEMAP_DISCOVERY_MAX_MS:10000,LIGHT_RESPONSE_CLEANUP_RESERVE_MS:hooks.LIGHT_RESPONSE_CLEANUP_RESERVE_MS,LIGHT_POST_COVERAGE_MIN_BUDGET_MS:hooks.LIGHT_POST_COVERAGE_MIN_BUDGET_MS});
+vm.runInContext(source.slice(source.indexOf('async function collectLightPostCoverageSupplementals_('),source.indexOf('// This trace is deliberately observational:')),context);
+const clone=v=>JSON.parse(JSON.stringify(v));
+const origin='https://fixture.example',entry=origin+'/service',run='6da0df07-61ce-4e59-8f32-2a82ba50f0cc';
+const response=(status,text='')=>({ok:status===200,status,text});
+const policy=()=>Object.assign(hooks.buildAiPolicyTrustSignalV1_(origin,{robots:response(200,'Sitemap: https://fixture.example/catalog.xml'),llmsTxt:response(404),llmsFullTxt:response(404)}),{sourceRunId:run,sourceEntryUrl:entry});
+(async()=>{
+ const partial=await context.discoverSitemapFromOrigin_(origin,async url=>({ok:false,status:url.endsWith('robots.txt')?404:null,errorMessage:'timeout'}),{timeoutMs:20});
+ assert.equal(partial.exists,null,'取得失敗を未配置へ変換しない');assert.equal(partial.checked,false);assert.equal(partial.checkedUrls.length,5);assert.equal(partial.failures.length,5);assert.equal(partial.httpStatus,null);
+ for(const status of [403,500]){const result=await context.discoverSitemapFromOrigin_(origin,async()=>response(status));assert.equal(result.exists,null);assert.equal(result.checked,false);}
+ const mixed=await context.discoverSitemapFromOrigin_(origin,async url=>url.endsWith('sitemap_index.xml')?response(500):response(404));assert.equal(mixed.exists,null);assert.equal(mixed.httpStatus,null);assert.equal(mixed.responses.length,5);
+ const nonXml=await context.discoverSitemapFromOrigin_(origin,async url=>url.endsWith('sitemap.xml')?response(200,'<html>not sitemap</html>'):response(404));assert.equal(nonXml.exists,false);assert.equal(nonXml.httpStatus,null);
+ const missing=await context.discoverSitemapFromOrigin_(origin,async()=>response(404));assert.equal(missing.exists,false);assert.equal(missing.checked,true);
+ const requests=[],auth={scope:'test'};let pageCalls=0;
+ context.fetchDiscoverSubpageText=async(url,ms,a)=>{requests.push(url);assert(ms<=1500);assert.equal(a,auth);return response(200,'<urlset></urlset>');};
+ context.safePageRequestGetV1_=async(page,url)=>{pageCalls++;const r=response(url.endsWith('robots.txt')?404:200,'<urlset></urlset>');return {ok:()=>r.ok,status:()=>r.status,headers:()=>({}),text:async()=>r.text};};
+ let result=await context.collectLightPostCoverageSupplementals_({},entry,{aiPolicy:policy(),sourceRunId:run,executionAuth:auth});
+ assert.equal(result.sitemapDiscovery.exists,true);assert.equal(result.sitemapDiscovery.discoveryMethod,'robots_txt');assert.deepEqual(requests,[origin+'/catalog.xml']);assert.equal(pageCalls,0,'同runのrobotsは再取得しない');
+ for(const change of [{sourceRunId:'old-run'},{sourceEntryUrl:origin+'/other'},{sourceUrl:'https://other.example'}]){
+  requests.length=0;pageCalls=0;result=await context.collectLightPostCoverageSupplementals_({},entry,{aiPolicy:Object.assign(policy(),change),sourceRunId:run,executionAuth:auth});assert.equal(requests.length,0,'identity不一致の根拠からstatic再利用しない');assert.equal(pageCalls,2);assert.equal(result.sitemapDiscovery.exists,true);
+ }
+ const bad=policy();bad.robots.httpStatus=403;bad.robots.status='access_denied';pageCalls=0;
+ await context.collectLightPostCoverageSupplementals_({},entry,{aiPolicy:bad,sourceRunId:run});assert.equal(pageCalls,2);
+ // 外側deadlineが切れても開始済みURL/robots根拠は保持し、遅延成功を採用しない。
+ context.LIGHT_SITEMAP_DISCOVERY_MAX_MS=80;context.LIGHT_POST_COVERAGE_MIN_BUDGET_MS=1;
+ let late;context.fetchDiscoverSubpageText=()=>new Promise(resolve=>{late=resolve;});
+ const budget=hooks.createLightRequestBudget_(Date.now());
+ result=await context.collectLightPostCoverageSupplementals_({},entry,{lightBudget:budget,aiPolicy:policy(),sourceRunId:run});
+ assert.equal(result.sitemapFlags.timedOut,true);assert.equal(result.sitemapDiscovery.exists,null);assert.equal(result.sitemapDiscovery.checked,false);assert.deepEqual(clone(result.sitemapDiscovery.checkedUrls),[origin+'/catalog.xml']);assert.equal(result.sitemapDiscovery.robotsHttpStatus,200);
+ late(response(200,'<urlset></urlset>'));await new Promise(resolve=>setTimeout(resolve,10));assert.equal(result.sitemapDiscovery.exists,null);
+ const exhausted=hooks.createLightRequestBudget_(Date.now());exhausted.deadlineAt=Date.now()+100;let started=false;context.fetchDiscoverSubpageText=async()=>{started=true;return response(404);};
+ result=await context.collectLightPostCoverageSupplementals_({},entry,{lightBudget:exhausted,aiPolicy:policy(),sourceRunId:run});assert.equal(started,false);assert.equal(result.sitemapFlags.skippedDueToBudget,true);
+ console.log('XML sitemap: 同run再利用・別run/entry/origin拒否・全404・取得失敗・deadline根拠保持・遅延結果拒否 PASS');
+})().catch(e=>{console.error(e);process.exitCode=1;});
