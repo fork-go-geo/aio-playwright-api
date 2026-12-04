@@ -4648,8 +4648,8 @@ function collectExplicitCompanyProfileDetailLinksFromHtml_(html, rootUrl) {
   try { root = new URL(String(rootUrl || '')); } catch (_) { return out; }
   const isExplicitProfileLabel = value => {
     const label = normalizeSubpageJsonLdText(value).replace(/\s+/g, ' ');
-    return /^(?:会社概要|企業概要|会社データ|company\s+overview(?:\s*\(english\))?|company\s+profile|corporate\s+profile|about\s+company)$/i.test(label) ||
-      /^(?:会社概要|企業概要|会社データ)\s+(?:company\s+overview|company\s+profile|corporate\s+profile)(?:\s*\(english\))?$/i.test(label);
+    return /^(?:会社概要|企業概要|会社データ|会社案内|company\s+overview(?:\s*\(english\))?|company\s+profile|corporate\s+profile|about\s+company)$/i.test(label) ||
+      /^(?:会社概要|企業概要|会社データ|会社案内)\s+(?:company\s+overview|company\s+profile|corporate\s+profile)(?:\s*\(english\))?$/i.test(label);
   };
   const isSafeHtmlTarget = target => {
     if (!target || !/^https?:$/.test(target.protocol) || target.origin !== root.origin) return false;
@@ -8105,14 +8105,21 @@ async function collectDiscoverLinksFromPage(page) {
       return '';
     };
     // Header logos are discovery hints only when the same rendered entry
-    // independently names one company in its footer logo. Never use sponsors
+    // independently names one company in its footer logo or copyright. Never use sponsors
     // in main content or combine two distinct footer companies.
     const visibleLogo = el => el && !el.closest('[hidden],[aria-hidden="true"]') &&
       el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
     const nameCore = value => clean(String(value || '').normalize('NFKC')).replace(/^(?:株式会社|有限会社|合同会社)|(?:株式会社|有限会社|合同会社)$/g, '').trim();
+    const copyrightNames = queryAllDeep('footer [class*="copyright" i],footer [class*="copy" i],[role="contentinfo"] [class*="copyright" i]', {maxNodes:40})
+      .filter(visibleLogo).map(el => {
+        const value = clean(el.innerText || el.textContent || '').normalize('NFKC');
+        const match = value.match(/^(?:©|copyright(?:\s*\(c\))?)\s*(?:\d{4}(?:\s*[-–]\s*\d{4})?\s*)?(.+?)(?:\s*all rights reserved\.?)?$/i);
+        const name = match && clean(match[1]);
+        return name && name.length <= 120 && /(?:株式会社|有限会社|合同会社)/.test(name) ? name : '';
+      }).filter(Boolean);
     const footerNames = [...new Set(queryAllDeep('footer img[alt],[role="contentinfo"] img[alt]', {maxNodes:40})
       .filter(img => visibleLogo(img) && /logo/i.test([img.className,img.parentElement && img.parentElement.className,img.getAttribute('src')].join(' ')))
-      .map(img => clean(String(img.alt || '').normalize('NFKC'))).filter(name => name && name.length <= 120))];
+      .map(img => clean(String(img.alt || '').normalize('NFKC'))).filter(name => name && name.length <= 120).concat(copyrightNames))];
     const headerCompanyName = a => {
       const img=a.querySelector('img[alt]:not([aria-hidden="true"])');
       if (!a.closest('header,[role="banner"]') || !visibleLogo(a) || !visibleLogo(img) || footerNames.length !== 1 ||
@@ -17817,7 +17824,22 @@ async function readCoverageObservationV2Page_(page) {
         });
       };
       collectAnchors(document);
-      const all = anchorNodes.map(a => ({ href: a.href, text: clean(a.textContent), aria: clean(a.getAttribute('aria-label')), title: clean(a.getAttribute('title')), region: a.closest('nav, footer, main, [role="navigation"], [role="main"]')?.tagName || '' }));
+      // Read a single literal informational destination; never execute the handler
+      // or submit a form. Candidate fetching remains the existing bounded GET path.
+      const readHref = a => {
+        const raw = a.getAttribute('href') || '';
+        if (!/^javascript:/i.test(raw)) return a.href;
+        const label = clean(a.textContent || a.getAttribute('aria-label') || '');
+        if (!/(?:faq|よくある(?:ご)?質問|料金|価格)/i.test(label) || /(?:申込|申し込|購入|注文|登録|予約|送信|削除|ログイン)/.test(label)) return a.href;
+        const call = raw.match(/^javascript:\s*[A-Za-z_$][\w$]*\s*\(([^;]*)\)\s*;?\s*$/i);
+        if (!call) return a.href;
+        const args = call[1].split(',').map(x=>x.trim());
+        if (!args.every(x=>/^(?:this(?:\.form)?|document\.forms\[\d+\](?:\.name)?|'[^'\\]*'|"[^"\\]*")$/.test(x))) return a.href;
+        const paths = args.filter(x=>/^(['"])\/(?!\/)[^?#\s]*\1$/.test(x)).map(x=>x.slice(1,-1));
+        if (paths.length !== 1 || /(?:submit|delete|logout|login|checkout|order|purchase|register|reserve)/i.test(paths[0])) return a.href;
+        return new URL(paths[0], location.href).href;
+      };
+      const all = anchorNodes.map(a => ({ href: readHref(a), text: clean(a.textContent), aria: clean(a.getAttribute('aria-label')), title: clean(a.getAttribute('title')), region: a.closest('nav, footer, main, [role="navigation"], [role="main"]')?.tagName || '' }));
       const faqLinkRe=/(?:faq|q\s*&\s*a|q＆a|qanda|よくある質問|よくあるご質問|質問|ヘルプ|サポート|support|help)/i;
       const faqLinks=all.filter(a=>faqLinkRe.test(`${a.text} ${a.aria} ${a.title} ${a.href}`));
       const serviceLinkRe=/(?:service|services|product|products|solution|solutions|feature|features|pricing|料金|サービス|製品|商品|機能|ソリューション)/i;
@@ -17828,15 +17850,18 @@ async function readCoverageObservationV2Page_(page) {
       });
       const sitemapLinkRe=/(?:サイト\s*マップ|sitemap|site[-\s]?map)/i;
       const sitemapLinks=all.filter(a=>sitemapLinkRe.test(`${a.text} ${a.aria} ${a.title} ${a.href}`));
-      const faqHeading = Array.from(main.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]')).some(el => /(?:faq|q\s*&\s*a|よくある質問|よくあるご質問|質問)/i.test(clean(el.textContent)));
-      const faqContainer = !!main.querySelector('[itemtype*="FAQPage" i], [class*="faq" i], [id*="faq" i]');
-      const questionCount=Array.from(main.querySelectorAll('h2,h3,h4,[role="heading"], summary, dt, button')).filter(el => {
-        const text = clean(el.textContent);
-        return /[？?]/.test(text) || ((faqHeading || faqContainer) && text.length >= 4 && text.length <= 160 && /(?:について|ですか|ますか|方法|料金|条件|利用|対応|手続き|サポート)/.test(text));
-      }).length;
-      const faqPairs = main.querySelectorAll('details, dl, [itemtype*="FAQPage" i]').length;
+      const readFaqDetector = (root, mainObserved) => {
+        const faqHeading = Array.from(root.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]')).some(el => /(?:faq|q\s*&\s*a|よくある質問|よくあるご質問|質問)/i.test(clean(el.textContent)));
+        const faqContainer = !!root.querySelector('[itemtype*="FAQPage" i], [class*="faq" i], [id*="faq" i]');
+        const questionCount=Array.from(root.querySelectorAll('h2,h3,h4,[role="heading"], summary, dt, button')).filter(el => {
+          const text = clean(el.textContent);
+          return /[？?]/.test(text) || ((faqHeading || faqContainer) && text.length >= 4 && text.length <= 160 && /(?:について|ですか|ますか|方法|料金|条件|利用|対応|手続き|サポート)/.test(text));
+        }).length;
+        const faqPairs = root.querySelectorAll('details, dl, [itemtype*="FAQPage" i]').length;
+        return { mainObserved, faqHeading, faqContainer, pairCount:faqPairs, questionCount };
+      };
       const faqStructuredData = Array.from(document.querySelectorAll('script[type="application/ld+json" i]')).some(script => /"@type"\s*:\s*(?:\[[^\]]*)?"FAQPage"/i.test(script.textContent || ''));
-      const faqDetector = { mainObserved:!!mainElement, faqHeading, faqContainer, faqStructuredData, pairCount:faqPairs, questionCount };
+      const faqDetector = { ...readFaqDetector(main, !!mainElement), faqStructuredData };
       const breadcrumb = !!document.querySelector('nav[aria-label*="breadcrumb" i], [aria-label*="パンくず" i], [class*="breadcrumb" i], [id*="breadcrumb" i], ol.breadcrumb, ul.breadcrumb');
       const serviceNodes = Array.from(main.querySelectorAll('section, article, [class], [id], [aria-label]')).filter(el => /(?:service|product|solution|feature|pricing|サービス|製品|商品|機能|料金)/i.test(`${el.id || ''} ${el.className || ''} ${el.getAttribute('aria-label') || ''}`));
       const distinctServiceNodes = serviceNodes.filter(el=>!serviceNodes.some(other=>other!==el&&other.contains(el)));
@@ -17863,6 +17888,10 @@ async function readCoverageObservationV2Page_(page) {
           prose.querySelectorAll('a,button').forEach(node => node.remove());
           return !el.matches('a,button') && clean(prose.textContent).length > 0;
         });
+        const primaryRoot = document.createElement('div');
+        content.forEach(el => primaryRoot.appendChild(el.cloneNode(true)));
+        primaryRoot.querySelectorAll('a,button').forEach(el => el.remove());
+        Object.assign(faqDetector, readFaqDetector(primaryRoot, content.length > 0));
         const serviceSelector = /(?:service|product|solution|feature|pricing|サービス|製品|商品|機能|料金)/i;
         const regions = content.flatMap(el => [el, ...el.querySelectorAll('section,article,[class],[id],[aria-label]')])
           .filter(el => serviceSelector.test(`${el.id || ''} ${el.className || ''} ${el.getAttribute('aria-label') || ''}`));

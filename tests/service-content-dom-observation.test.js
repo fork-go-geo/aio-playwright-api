@@ -19,6 +19,7 @@ const cases = [];
       try {
         await context.route('**/*', async route => {
           const url = route.request().url();
+          assert.equal(route.request().method(),'GET');
           visits.push(url);
           const response = routes[url];
           await route.fulfill(response || { contentType: 'text/html; charset=utf-8', body: html });
@@ -33,12 +34,21 @@ const cases = [];
       finally { await context.close(); }
     }
     const complete = o => { assert.equal(o.completeness, 'complete'); assert.equal(o.limited, false); assert.equal(o.fallbackApplied, false); };
+    await check('literal script information links use GET without executing handlers',
+      `<main>${body}<a href="javascript:doSubmit(this, document.forms[0].name, '/p/faq', '_blank');">よくある質問</a><a href="javascript:doSubmit(this, this.form, '/p/prices', '_blank');">料金とお支払い方法</a></main>`,
+      (o, visits, all) => { complete(o); assert.equal(all.faqObservationV2.value,true); assert.ok(visits.includes(origin+'/p/faq')); assert.ok(visits.includes(origin+'/p/prices')); },
+      { [origin+'/p/faq']:{contentType:'text/html; charset=utf-8',body:'<div class=content><h1>よくある質問</h1><dl><dt>利用できますか？</dt><dd>利用できます。</dd></dl></div>'}, [origin+'/p/prices']:{contentType:'text/html; charset=utf-8',body:`<main>${body}</main>`} });
+    for (const href of ["javascript:doSubmit(this, this.form, '/submit/order', '_blank');", "javascript:doSubmit(this, this.form, '/p/prices'+userInput);", "javascript:doSubmit(this, this.form, '//other.example.test/prices');", "javascript:doSubmit(this, this.form, '/p/prices');sendOrder()"])
+      await check('unsafe script is not executed '+href, `<main>${body}<a href="${href}">料金</a></main>`,(o,visits)=>{assert.equal(o.completeness,'partial');assert.equal(visits.length,1);});
+    await check('FAQ chrome is excluded from non-semantic content', '<header><h2>よくある質問</h2><dl><dt>利用できますか？</dt><dd>はい</dd></dl></header><article><p>通常の本文です。</p></article>',(o,visits,all)=>{complete(o);assert.equal(all.faqObservationV2.value,false);});
+    await check('hidden FAQ is excluded from non-semantic content', '<article><div hidden class="faq"><dl><dt>利用できますか？</dt><dd>はい</dd></dl></div><p>通常の本文です。</p></article>',(o,visits,all)=>{complete(o);assert.equal(all.faqObservationV2.value,false);});
+    await check('FAQ link heading plus unrelated news list is not FAQ content', '<div class="content"><h3><a href="#faq">よくある質問</a></h3><dl><dt>2026年12月1日</dt><dd>お知らせ</dd></dl></div>',(o,visits,all)=>{assert.equal(all.faqObservationV2.entry.value,false);});
     await check('semantic main stays complete', `<main>${body}</main>`, complete);
     await check('unique named main stays complete', `<div id="main-content">${body}</div>`, complete);
     await check('section body without main', body, (o, visits, all) => {
       complete(o); assert.equal(o.serviceTextLength, text.length + 'サービスのご案内'.length + 1);
       assert.equal(visits.length, 1); assert.equal(o.observedPageCount, 1);
-      assert.equal(all.breadcrumbObservationV2.completeness, 'partial');
+      assert.equal(all.breadcrumbObservationV2.completeness, 'complete');
       assert.equal(all.faqObservationV2.value, false);
     });
     await check('article body without service markers', `<article><p>${text}</p></article>`, o => {
@@ -108,6 +118,33 @@ const cases = [];
     await check('unresolved service hint remains partial', body, o => {
       assert.equal(o.completeness, 'partial'); assert.equal(o.failureKind, 'service_link_candidate_unresolved');
     }, {}, { hasServiceNav: true });
+    if (process.env.DMAIL_EVIDENCE_DIR) {
+      const fs=require('fs'), path=require('path'), dir=process.env.DMAIL_EVIDENCE_DIR;
+      const context=await browser.newContext();
+      const entry='https://dmail.denpo-west.ne.jp/p/P10000010P';
+      const files=new Map([[entry,'entry.html'],['https://dmail.denpo-west.ne.jp/p/C1010M','faq.html'],['https://dmail.denpo-west.ne.jp/p/C80010P','pricing.html']]);
+      const visits=[];
+      try {
+        await context.route('**/*',async route=>{
+          assert.equal(route.request().method(),'GET');
+          const url=route.request().url();
+          if (!route.request().isNavigationRequest()) return route.fulfill({status:204});
+          assert.ok(files.has(url),'unexpected document '+url); visits.push(url);
+          const html=fs.readFileSync(path.join(dir,files.get(url)),'utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'').replace(/<input\b[^>]*>/gi,'');
+          await route.fulfill({contentType:'text/html; charset=utf-8',body:html});
+        });
+        const page=await context.newPage();await page.goto(entry);
+        const h=require('../index.js').__lightBudgetTestHooks;
+        const links=await h.collectDiscoverLinksFromPage(page);
+        const candidates=h.collectOfficialExternalOperatorProfileCandidates_(links,new URL(entry).origin);
+        assert.equal(candidates.length,1);assert.equal(candidates[0].profileCompanyName,'NTT西日本株式会社');
+        const observed=await collectCoverageObservationsV2_({},page,entry,context);
+        complete(observed.serviceContentObservationV2);assert.equal(observed.faqObservationV2.value,true);assert.equal(observed.faqObservationV2.entry.value,false);assert.equal(observed.faqObservationV2.positiveEvidence.source,'candidate');
+        assert.equal(visits.length,3);
+        fs.writeFileSync(path.join(dir,'dmail-dom-replay.json'),JSON.stringify({observed,candidates,visits},null,2));
+        cases.push({name:'saved D-MAIL markup replay (scripts and assets disabled)',pass:true});
+      } finally {await context.close();}
+    }
     console.log(JSON.stringify({ pass: cases.every(c => c.pass), cases }, null, 2));
     assert.equal(cases.filter(c => !c.pass).length, 0, 'service DOM regressions');
   } finally { await browser.close(); }

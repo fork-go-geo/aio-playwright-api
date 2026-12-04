@@ -39,6 +39,8 @@ assert.equal(h.collectOfficialExternalOperatorProfileCandidates_({allLinks:colla
 assert.equal(h.collectOfficialExternalOperatorProfileCandidates_({allLinks:collapsedPair.map(x=>({...x,visible:false}))},origin).length,0);
 const serviceName={url:origin+'/service/company-helpdesk',label:'ITヘルプデスクサービス',source:'nav',sources:['nav','footer'],score:100};
 assert.equal(h.buildOperatorIdentityProbeSelectionPlan_([serviceName], 'saas',2).selected.length,0,'company in a service path is not a company label');
+assert.equal(h.collectExplicitCompanyProfileDetailLinksFromHtml_('<a href="/corporate/about/profile.html">会社案内</a>',company+'corporate/').length,1);
+assert.equal(h.collectExplicitCompanyProfileDetailLinksFromHtml_('<a href="/group/other/profile">会社案内</a>',company).length,0);
 const directLinks=h.collectExplicitCompanyProfileDetailLinksFromHtml_('<a href="/profile/group/other/profile">会社概要</a><a href="/profile/about">運営企業について</a>',company);
 assert.equal(directLinks.length,1);assert.equal(directLinks[0].url,company+'profile/about');
 assert.equal(h.collectExplicitCompanyProfileDetailLinksFromHtml_('<a href="/profile/group/other/profile">会社概要</a>',company).length,0);
@@ -109,6 +111,21 @@ assert.equal(h.collectExplicitCompanyProfileDetailLinksFromHtml_('<a href="/prof
   assert.equal(signals.trustSignals.operatorIdentityInfo.hasOperatorInfo,false,'会社情報だけで正式関係を捏造しない');
   assert.equal(signals.trustSignals.operatorIdentityInfo.provenance.sourceRunId,runId);
   fs.writeFileSync(path.join(dir,'canon-operator-replay.json'),JSON.stringify(signals,null,2));
+ }
+ if(process.env.DMAIL_EVIDENCE_DIR){
+  const dir=process.env.DMAIL_EVIDENCE_DIR, entry='https://dmail.denpo-west.ne.jp/p/P10000010P',root='https://www.ntt-west.co.jp/';
+  const cs=JSON.parse(fs.readFileSync(path.join(dir,'dmail-dom-replay.json'))).candidates;
+  const plan=h.buildOperatorIdentityProbeSelectionPlan_(cs,'ec',2);
+  const discovered={candidates:[],totalCandidates:0,sourceSummary:{},errors:[],operatorIdentityCandidates:plan.selected,operatorIdentityAuditCandidates:cs,operatorIdentitySelectionPlan:plan};
+  const docs=new Map([[root,'company-root.html'],[root+'corporate/','company-hub.html'],[root+'corporate/about/profile.html','company-profile.html']]);
+  const calls=[],signals={};
+  await runtime.exports.runFixture(discovered,async(urls,opts)=>({pages:urls.map(url=>{assert.ok(docs.has(url),'unexpected '+url);calls.push(url);assert.ok(calls.length<=3);return h.parseSubpageJsonLdLightHtml(url,url,200,fs.readFileSync(path.join(dir,docs.get(url)),'utf8'),'ec',opts);})}),signals,entry,{siteMode:'ec',maxObserve:5,lightBudget:h.createLightRequestBudget_(Date.now()),sourceRunId:runId,entryKey:entry});
+  const info=signals.trustSignals.operatorIdentityInfo;
+  fs.writeFileSync(path.join(dir,'dmail-operator-replay.json'),JSON.stringify({signals,calls},null,2));
+  assert.deepEqual(calls,[...docs.keys()]);assert.equal(info.companyName,'NTT西日本株式会社');assert.equal(info.hasAddress,true);
+  assert.equal(info.hasOperatorInfo,false);assert.equal(signals.operatorIdentityObservationV1.scopeComplete,true);
+  assert.equal(info.provenance.sourceRunId,runId);assert.equal(info.provenance.sourceEntryUrl,entry);
+  fs.writeFileSync(path.join(dir,'dmail-operator-replay.json'),JSON.stringify({signals,calls},null,2));
  }
  console.log('footer profile integration PASS');
 })().catch(e=>{console.error(e);process.exitCode=1});
