@@ -15,6 +15,7 @@ const policy=()=>Object.assign(hooks.buildAiPolicyTrustSignalV1_(origin,{robots:
  for(const status of [403,500]){const result=await context.discoverSitemapFromOrigin_(origin,async()=>response(status));assert.equal(result.exists,null);assert.equal(result.checked,false);}
  const mixed=await context.discoverSitemapFromOrigin_(origin,async url=>url.endsWith('sitemap_index.xml')?response(500):response(404));assert.equal(mixed.exists,null);assert.equal(mixed.httpStatus,null);assert.equal(mixed.responses.length,5);
  const nonXml=await context.discoverSitemapFromOrigin_(origin,async url=>url.endsWith('sitemap.xml')?response(200,'<html>not sitemap</html>'):response(404));assert.equal(nonXml.exists,false);assert.equal(nonXml.httpStatus,null);
+ const boundary=await context.discoverSitemapFromOrigin_(origin,async()=>{await new Promise(resolve=>setTimeout(resolve,10));return response(404);},{robots:response(404),deadlineAt:Date.now()+5});assert.equal(boundary.exists,null,'途中404のdeadline到達で未取得候補を不在と扱わない');
  const missing=await context.discoverSitemapFromOrigin_(origin,async()=>response(404));assert.equal(missing.exists,false);assert.equal(missing.checked,true);
  const requests=[],auth={scope:'test'};let pageCalls=0;
  context.fetchDiscoverSubpageText=async(url,ms,a)=>{requests.push(url);assert(ms<=10000);assert.equal(a,auth);return response(200,'<urlset></urlset>');};
@@ -42,6 +43,17 @@ const policy=()=>Object.assign(hooks.buildAiPolicyTrustSignalV1_(origin,{robots:
  vm.runInContext(source.slice(source.indexOf('async function fetchDiscoverSubpageText('),source.indexOf('function parseDiscoverSitemapXml(')),context);
  result=await context.collectLightPostCoverageSupplementals_({},entry,{lightBudget:hooks.createLightRequestBudget_(Date.now()),aiPolicy:policy(),sourceRunId:run});
  assert.equal(result.sitemapDiscovery.exists,true,'2048文字を超える前置きXMLのcontent-typeを保持');
+ // Canon型: 先頭宣言が待ち続けても同originの2件目を同じ総予算内で確認する。
+ context.LIGHT_SITEMAP_DISCOVERY_MAX_MS=200;context.LIGHT_POST_COVERAGE_MIN_BUDGET_MS=1;
+ const two=policy();two.robots.sitemapUrls=[origin+'/slow.xml',origin+'/index.xml','https://other.example/sitemap.xml'];
+ let concurrent=0,maxConcurrent=0;const fetched=[];
+ context.fetchDiscoverSubpageText=(url,ms)=>{fetched.push(url);concurrent++;maxConcurrent=Math.max(maxConcurrent,concurrent);return new Promise(resolve=>setTimeout(()=>{concurrent--;resolve(url.endsWith('/slow.xml')?{ok:false,status:null,error:'request_aborted'}:response(200,'<urlset></urlset>'));},url.endsWith('/slow.xml')?ms:10));};
+ result=await context.collectLightPostCoverageSupplementals_({},entry,{lightBudget:hooks.createLightRequestBudget_(Date.now()),aiPolicy:two,sourceRunId:run});
+ assert.equal(result.sitemapDiscovery.exists,true,'遅延先頭候補が2件目の観測を妨げない');assert.equal(result.sitemapDiscovery.url,origin+'/index.xml');assert.equal(maxConcurrent,2);assert(!fetched.some(url=>url.includes('other.example')));
+ const completed=JSON.stringify(result.sitemapDiscovery);await new Promise(resolve=>setTimeout(resolve,210));assert.equal(JSON.stringify(result.sitemapDiscovery),completed,'成功後の遅延失敗は確定結果を変えない');
+ const foreignOnly=policy();foreignOnly.robots.sitemapUrls=['https://other.example/sitemap.xml'];fetched.length=0;
+ context.fetchDiscoverSubpageText=async(url)=>{fetched.push(url);return response(url.includes('other.example')?200:404,'<urlset></urlset>');};
+ result=await context.collectLightPostCoverageSupplementals_({},entry,{lightBudget:hooks.createLightRequestBudget_(Date.now()),aiPolicy:foreignOnly,sourceRunId:run});assert.equal(result.sitemapDiscovery.exists,false);assert(!fetched.some(url=>url.includes('other.example')),'別origin宣言を対象サイトの陽性根拠へ流用しない');
  // 外側deadlineが切れても開始済みURL/robots根拠は保持し、遅延成功を採用しない。
  context.LIGHT_SITEMAP_DISCOVERY_MAX_MS=80;context.LIGHT_POST_COVERAGE_MIN_BUDGET_MS=1;
  let late;context.fetchDiscoverSubpageText=()=>new Promise(resolve=>{late=resolve;});

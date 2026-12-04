@@ -323,34 +323,57 @@ async function discoverSitemapFromOrigin_(origin, fetchText, options = {}) {
   if (robots && robots.ok) {
     result.robotsSitemapUrls = Array.isArray(robots.sitemapUrls)
       ? robots.sitemapUrls.slice() : extractSitemapUrlsFromRobotsTxt_(robots.text || '', normalizedOrigin);
-    result.robotsSitemapUrls.forEach((url) => candidates.push({ url, method:'robots_txt' }));
+    result.robotsSitemapUrls.forEach((url) => {
+      if (options.sameOriginOnly) { try { if (new URL(url).origin !== normalizedOrigin) return; } catch (_) { return; } }
+      candidates.push({ url, method:'robots_txt' });
+    });
   }
   SITEMAP_DISCOVERY_PATHS.forEach((path) => candidates.push({ url:normalizedOrigin + path, method:'common_path' }));
 
   const seen = new Set();
-  for (const candidate of candidates) {
-    const targetUrl = candidate && candidate.url;
-    if (!targetUrl || seen.has(targetUrl)) continue;
-    seen.add(targetUrl);
+  const unique = candidates.filter(candidate => {
+    if (!candidate.url || seen.has(candidate.url)) return false;
+    seen.add(candidate.url); return true;
+  });
+  let accepted = false;
+  const observe = async (candidate) => {
+    const targetUrl = candidate.url;
     if (deadlineAt && Date.now() >= deadlineAt) {
       result.failures.push({ url:targetUrl, httpStatus:null, reason:'deadline_exceeded' });
-      break;
+      return false;
     }
     result.checkedUrls.push(targetUrl);
     const res = await fetchWithinBudget(targetUrl);
+    if (accepted) return false; // 先に確定した同runの成功結果を遅延応答で変更しない。
     const status = res && typeof res.status === 'number' ? res.status : null;
     if (result.httpStatus === null) result.httpStatus = status;
     const validXml = !!(res && res.ok && looksLikeSitemapXml_(res.text || '', res.contentType || ''));
     result.responses.push({ url:targetUrl, httpStatus:status, validXml });
     if (validXml) {
+      accepted = true;
       result.checked = true;
       result.exists = true;
       result.url = targetUrl;
       result.httpStatus = status;
       result.discoveryMethod = candidate.method;
-      return result;
+      return true;
     }
     recordFailure(targetUrl, res);
+    return false;
+  };
+  for (let i = 0; i < unique.length; i++) {
+    // robotsで明示された同origin候補のみ最大2並列。同一deadlineを共有する。
+    const batch = [unique[i]];
+    if (options.parallelDeclared && unique[i].method === 'robots_txt' && unique[i + 1] && unique[i + 1].method === 'robots_txt') batch.push(unique[++i]);
+    const found = await Promise.any(batch.map(async candidate => {
+      if (!await observe(candidate)) throw new Error('sitemap_not_confirmed');
+      return true;
+    })).catch(() => false);
+    if (found) return result;
+    if (deadlineAt && Date.now() >= deadlineAt) {
+      if (unique[i + 1]) result.failures.push({ url:unique[i + 1].url, httpStatus:null, reason:'deadline_exceeded' });
+      break;
+    }
   }
 
   result.checked = result.checkedUrls.length > 0 && result.failures.length === 0;
@@ -22560,7 +22583,7 @@ async function collectLightPostCoverageSupplementals_(page, finalUrl, options = 
       };
       return discoverSitemapFromOrigin_(origin,
         reuseRobots ? (url, ms) => fetchDiscoverSubpageText(url, ms, options.executionAuth || null) : fetchTextWithPageRequest,
-        { timeoutMs, deadlineAt:Date.now() + Math.max(1, timeoutMs - 50), progress:sitemapProgress,
+        { timeoutMs, deadlineAt:Date.now() + Math.max(1, timeoutMs - 50), progress:sitemapProgress, parallelDeclared:true, sameOriginOnly:true,
           robots:reuseRobots ? { ok:priorRobots.httpStatus === 200, status:priorRobots.httpStatus, sitemapUrls:priorRobots.sitemapUrls } : null });
     },
     {
