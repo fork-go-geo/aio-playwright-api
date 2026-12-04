@@ -7942,9 +7942,10 @@ async function fetchDiscoverSubpageText(url, timeoutMs = 8000, executionAuth = n
       maxBytes: 2 * 1024 * 1024
     }, executionAuth);
     const status = response && typeof response.status === 'number' ? response.status : null;
-    if (!response || !response.ok) return { ok: false, status, text: '', finalUrl: response && response.url || url };
+    const contentType = response && response.headers && response.headers.get ? String(response.headers.get('content-type') || '') : '';
+    if (!response || !response.ok) return { ok: false, status, text: '', contentType, finalUrl: response && response.url || url };
     const text = String(await response.text() || '').slice(0, 2 * 1024 * 1024);
-    return { ok: true, status, text, finalUrl: response.url || url };
+    return { ok: true, status, text, contentType, finalUrl: response.url || url };
   } catch (e) {
     return { ok: false, status: null, text: '', finalUrl: url, error: String(e && (e.message || e) || '').slice(0, 160) };
   } finally {
@@ -22559,7 +22560,7 @@ async function collectLightPostCoverageSupplementals_(page, finalUrl, options = 
       };
       return discoverSitemapFromOrigin_(origin,
         reuseRobots ? (url, ms) => fetchDiscoverSubpageText(url, ms, options.executionAuth || null) : fetchTextWithPageRequest,
-        { timeoutMs:Math.min(1500, timeoutMs), deadlineAt:Date.now() + Math.max(1, timeoutMs - 50), progress:sitemapProgress,
+        { timeoutMs, deadlineAt:Date.now() + Math.max(1, timeoutMs - 50), progress:sitemapProgress,
           robots:reuseRobots ? { ok:priorRobots.httpStatus === 200, status:priorRobots.httpStatus, sitemapUrls:priorRobots.sitemapUrls } : null });
     },
     {

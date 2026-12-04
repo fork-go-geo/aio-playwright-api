@@ -17,7 +17,7 @@ const policy=()=>Object.assign(hooks.buildAiPolicyTrustSignalV1_(origin,{robots:
  const nonXml=await context.discoverSitemapFromOrigin_(origin,async url=>url.endsWith('sitemap.xml')?response(200,'<html>not sitemap</html>'):response(404));assert.equal(nonXml.exists,false);assert.equal(nonXml.httpStatus,null);
  const missing=await context.discoverSitemapFromOrigin_(origin,async()=>response(404));assert.equal(missing.exists,false);assert.equal(missing.checked,true);
  const requests=[],auth={scope:'test'};let pageCalls=0;
- context.fetchDiscoverSubpageText=async(url,ms,a)=>{requests.push(url);assert(ms<=1500);assert.equal(a,auth);return response(200,'<urlset></urlset>');};
+ context.fetchDiscoverSubpageText=async(url,ms,a)=>{requests.push(url);assert(ms<=10000);assert.equal(a,auth);return response(200,'<urlset></urlset>');};
  context.safePageRequestGetV1_=async(page,url)=>{pageCalls++;const r=response(url.endsWith('robots.txt')?404:200,'<urlset></urlset>');return {ok:()=>r.ok,status:()=>r.status,headers:()=>({}),text:async()=>r.text};};
  let result=await context.collectLightPostCoverageSupplementals_({},entry,{aiPolicy:policy(),sourceRunId:run,executionAuth:auth});
  assert.equal(result.sitemapDiscovery.exists,true);assert.equal(result.sitemapDiscovery.discoveryMethod,'robots_txt');assert.deepEqual(requests,[origin+'/catalog.xml']);assert.equal(pageCalls,0,'同runのrobotsは再取得しない');
@@ -26,6 +26,22 @@ const policy=()=>Object.assign(hooks.buildAiPolicyTrustSignalV1_(origin,{robots:
  }
  const bad=policy();bad.robots.httpStatus=403;bad.robots.status='access_denied';pageCalls=0;
  await context.collectLightPostCoverageSupplementals_({},entry,{aiPolicy:bad,sourceRunId:run});assert.equal(pageCalls,2);
+ // 総10秒枠に収まる2秒のXML応答を、短い固定request timeoutで落とさない。
+ const slowStart=Date.now();let requestedTimeout=0;
+ context.fetchDiscoverSubpageText=async(url,ms)=>{
+  if(!url.endsWith('/catalog.xml'))return response(404);
+  requestedTimeout=ms;
+  return new Promise(resolve=>{const success=setTimeout(()=>{clearTimeout(timeout);resolve(response(200,'<urlset></urlset>'));},2000);const timeout=setTimeout(()=>{clearTimeout(success);resolve({ok:false,status:null,error:'request_aborted'});},ms);});
+ };
+ result=await context.collectLightPostCoverageSupplementals_({},entry,{lightBudget:hooks.createLightRequestBudget_(Date.now()),aiPolicy:policy(),sourceRunId:run});
+ assert.equal(result.sitemapDiscovery.exists,true,'2秒XMLは既存10秒予算内で採用');assert(requestedTimeout>=2000 && requestedTimeout<=10000);assert(Date.now()-slowStart<10000);
+ // 旧PageRequestで認識できるcontent-typeは静的取得でも保持する。
+ const longXml='<!--'+ 'x'.repeat(3000) +'--><urlset></urlset>';
+ context.GEO_UNIFIED_OBSERVER_SITEMAP_UA_V1_='fixture';
+ context.fetchPublicSiteTextV1_=async()=>({ok:true,status:200,url:origin+'/catalog.xml',headers:{get:()=> 'application/xml'},text:async()=>longXml});
+ vm.runInContext(source.slice(source.indexOf('async function fetchDiscoverSubpageText('),source.indexOf('function parseDiscoverSitemapXml(')),context);
+ result=await context.collectLightPostCoverageSupplementals_({},entry,{lightBudget:hooks.createLightRequestBudget_(Date.now()),aiPolicy:policy(),sourceRunId:run});
+ assert.equal(result.sitemapDiscovery.exists,true,'2048文字を超える前置きXMLのcontent-typeを保持');
  // 外側deadlineが切れても開始済みURL/robots根拠は保持し、遅延成功を採用しない。
  context.LIGHT_SITEMAP_DISCOVERY_MAX_MS=80;context.LIGHT_POST_COVERAGE_MIN_BUDGET_MS=1;
  let late;context.fetchDiscoverSubpageText=()=>new Promise(resolve=>{late=resolve;});
