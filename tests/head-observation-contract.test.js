@@ -26,7 +26,7 @@ async function observeNormal(html, name, options = {}) {
   try {
     await page.route(targetUrl, route => route.fulfill({
       status: 200,
-      contentType: 'text/html',
+      contentType: 'text/html; charset=utf-8',
       body: html
     }));
     await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
@@ -77,6 +77,21 @@ async function observeNormal(html, name, options = {}) {
     );
     assertHead(normalPresent.observed.title, true, 'Normal title');
     assertHead(normalPresent.observed.metaDescription, true, 'Normal description');
+
+    // 画像の数や重複を除いた文字列数ではなく、H1要素の数を記録する。
+    for (const [name, html, count, texts] of [
+      ['image-logo', '<header><h1><a href="/"><img alt="個別指導"><img hidden alt="個別指導"></a></h1></header>', 1, ['個別指導']],
+      ['text-priority', '<main><h1><img alt="ロゴ">教室案内</h1></main>', 1, ['教室案内']],
+      ['empty-alt', '<h1><img alt=""></h1>', 1, []],
+      ['duplicate-headings', '<h1>教室</h1><h1>教室</h1>', 2, ['教室']]
+    ]) {
+      const result = await observeNormal(html, name);
+      assert.strictEqual(result.headings.h1Count, count, name);
+      assert.strictEqual(result.headings.hasSingleH1, count === 1, name);
+      assert.strictEqual(result.observed.h1.count, count, name);
+      assert.deepStrictEqual(result.headings.h1Texts, texts, name);
+      assert.deepStrictEqual(result.observed.h1.values, texts, name);
+    }
 
     const sandenLike = await observeNormal(
       '<header>Header</header><nav>Navigation</nav><main><h2>Section heading</h2>Body</main><footer>Footer</footer>',

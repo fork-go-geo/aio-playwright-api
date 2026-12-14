@@ -18869,10 +18869,14 @@ async function buildGeoSignalsV1(page, url, opts = {}) {
       const titleValue = clean(document.title || '');
       const metaEl = document.querySelector('meta[name="description"],meta[property="og:description"],meta[name="twitter:description"]');
       const metaValue = clean(metaEl && metaEl.getAttribute('content'));
-      const h1 = limit(queryAllDeep('h1').map((el) => clean(el.innerText || el.textContent)), 10);
+      // 見出しの件数は要素数。画像だけの見出しは重複しない代替文を使う。
+      const h1Elements = queryAllDeep('h1');
+      const h1Text = (el) => clean(el.innerText || el.textContent) ||
+        Array.from(new Set(Array.from(el.querySelectorAll('img[alt]'), img => clean(img.getAttribute('alt'))).filter(Boolean))).join(' ');
+      const h1 = limit(h1Elements.map(h1Text), 10);
       const h2 = limit(queryAllDeep('h2').map((el) => clean(el.innerText || el.textContent)), 20);
       const h3 = limit(queryAllDeep('h3').map((el) => clean(el.innerText || el.textContent)), 20);
-      const mainH1 = limit(queryAllDeep('main h1,[role="main"] h1,#main h1,#main-content h1').map((el) => clean(el.innerText || el.textContent)), 10);
+      const mainH1 = limit(queryAllDeep('main h1,[role="main"] h1,#main h1,#main-content h1').map(h1Text), 10);
       const mainH2 = limit(queryAllDeep('main h2,[role="main"] h2,#main h2,#main-content h2').map((el) => clean(el.innerText || el.textContent)), 20);
       const collectHeadingsIn = (selector, h1Limit = 10, h2Limit = 20) => {
         const roots = queryAllDeep(selector || '');
@@ -18880,7 +18884,7 @@ async function buildGeoSignalsV1(page, url, opts = {}) {
         const h2Vals = [];
         roots.forEach((root) => {
           if (!root || !root.querySelectorAll) return;
-          Array.from(root.querySelectorAll('h1')).forEach((el) => h1Vals.push(clean(el.innerText || el.textContent)));
+          Array.from(root.querySelectorAll('h1')).forEach((el) => h1Vals.push(h1Text(el)));
           Array.from(root.querySelectorAll('h2')).forEach((el) => h2Vals.push(clean(el.innerText || el.textContent)));
         });
         return {
@@ -18908,7 +18912,7 @@ async function buildGeoSignalsV1(page, url, opts = {}) {
                 return;
               }
               iframeSameOriginHeadings.accessibleCount += 1;
-              Array.from(doc.querySelectorAll('h1')).forEach((el) => iframeSameOriginHeadings.h1.push(clean(el.innerText || el.textContent)));
+              Array.from(doc.querySelectorAll('h1')).forEach((el) => iframeSameOriginHeadings.h1.push(h1Text(el)));
               Array.from(doc.querySelectorAll('h2')).forEach((el) => iframeSameOriginHeadings.h2.push(clean(el.innerText || el.textContent)));
             } catch (_) {
               iframeSameOriginHeadings.blockedCount += 1;
@@ -18929,7 +18933,7 @@ async function buildGeoSignalsV1(page, url, opts = {}) {
             nodes.forEach((el) => {
               if (!el) return;
               const tag = String(el.tagName || '').toLowerCase();
-              if (tag === 'h1') shadowHeadings.h1.push(clean(el.innerText || el.textContent));
+              if (tag === 'h1') shadowHeadings.h1.push(h1Text(el));
               else if (tag === 'h2') shadowHeadings.h2.push(clean(el.innerText || el.textContent));
               else if (tag === 'h3') shadowHeadings.h3.push(clean(el.innerText || el.textContent));
               if (el.shadowRoot) {
@@ -19737,6 +19741,7 @@ async function buildGeoSignalsV1(page, url, opts = {}) {
         finalUrl: location.href,
         title: titleValue,
         metaDescription: metaValue,
+        h1ElementCount: h1Elements.length,
         h1,
         h2,
         h3,
@@ -20085,6 +20090,9 @@ async function buildGeoSignalsV1(page, url, opts = {}) {
     if (a11yHeadings.observed) headingSourceParts.push('a11y');
     const headingSource = headingSourceParts.length ? Array.from(new Set(headingSourceParts)).join('+') : 'not_observed';
     const headingObservationLimited = !renderedDomHeadingObservationComplete;
+    // エラー画面の除外と、対象DOMにH1がない場合の既存の補完を維持する。
+    const observedH1Count = renderedDomHeadingObservationComplete && observed.h1ElementCount > 0 &&
+      !domH1.some(isBrowserOrExtensionBlockHeading) ? observed.h1ElementCount : mergedH1.length;
     const headingTextsMerged = uniqueHeadingTexts(mergedH1.concat(mergedH2).concat(mergedH3).concat(filteredA11yAll), 30);
     const titleTextForCandidate = normalizeHeadingText(observed.title);
     const metaTextForCandidate = normalizeHeadingText(observed.metaDescription);
@@ -20549,11 +20557,11 @@ async function buildGeoSignalsV1(page, url, opts = {}) {
       entityLinkingObservationV2: structuredDataLight.entityLinkingObservationV2 || null,
       articleSignals,
       headings: {
-        h1Count: mergedH1.length,
+        h1Count: observedH1Count,
         h2Count: mergedH2.length,
         h3Count: mergedH3.length,
-        hasH1: mergedH1.length > 0,
-        hasSingleH1: mergedH1.length === 1,
+        hasH1: observedH1Count > 0,
+        hasSingleH1: observedH1Count === 1,
         h1Texts: mergedH1.slice(0, 5),
         headingTexts: headingTextsMerged,
         primaryHeadingCandidate: primaryHeadingCandidate.text || '',
@@ -20727,12 +20735,12 @@ async function buildGeoSignalsV1(page, url, opts = {}) {
         }),
         h1: {
           values: mergedH1.slice(0, 5),
-          count: mergedH1.length,
+          count: observedH1Count,
           observed: renderedDomHeadingObservationComplete,
           source: h1Source,
-          confidence: mergedH1.length ? 'high' : (renderedDomHeadingObservationComplete ? 'medium' : 'low'),
-          hasH1: mergedH1.length > 0,
-          hasSingleH1: mergedH1.length === 1,
+          confidence: observedH1Count ? 'high' : (renderedDomHeadingObservationComplete ? 'medium' : 'low'),
+          hasH1: observedH1Count > 0,
+          hasSingleH1: observedH1Count === 1,
           headingObservationLimited
         },
         headings: {
@@ -25370,15 +25378,20 @@ async function scrapeOnce(req, res, lightBudget = null, scrapeOptions = {}) {
           return out;
         };
         const texts = (sel, max) => queryAllDeep(sel).map((el) => clean(el.innerText || el.textContent)).filter(Boolean).slice(0, max);
-        const h1 = texts('h1', 5);
+        // 見出しの件数は要素数。画像だけの見出しは重複しない代替文を使う。
+        const h1Elements = queryAllDeep('h1');
+        const h1Text = (el) => clean(el.innerText || el.textContent) ||
+          Array.from(new Set(Array.from(el.querySelectorAll('img[alt]'), img => clean(img.getAttribute('alt'))).filter(Boolean))).join(' ');
+        const h1 = h1Elements.map(h1Text).filter(Boolean).slice(0, 5);
         const h2 = texts('h2', 10);
         const h3 = texts('h3', 10);
         const title = clean(document.title || '');
         return {
-          h1Count: h1.length,
+          h1Count: h1Elements.length,
+          h1Texts: h1,
           h2Count: h2.length,
           h3Count: h3.length,
-          h1Source: h1.length ? 'dom' : 'not_observed',
+          h1Source: h1Elements.length ? 'dom' : 'not_observed',
           primaryHeadingCandidate: h1[0] || title || '',
           primaryHeadingCandidateSource: h1[0] ? 'dom_h1' : (title ? 'title' : 'not_observed'),
           h1EquivalentCandidateFound: false,
@@ -25843,7 +25856,7 @@ async function scrapeOnce(req, res, lightBudget = null, scrapeOptions = {}) {
           h3Count: Number(headingsLight.h3Count || 0),
           hasH1: Number(headingsLight.h1Count || 0) > 0,
           hasSingleH1: Number(headingsLight.h1Count || 0) === 1,
-          h1Texts: [],
+          h1Texts: headingsLight.h1Texts || [],
           headingTexts: Array.from(new Set([]
             .concat(Array.isArray(headingsLight.headingTextsSample) ? headingsLight.headingTextsSample : [])
             .concat(Array.isArray(enhancedShadow.shadowHeadingTexts) ? enhancedShadow.shadowHeadingTexts : [])
@@ -26033,7 +26046,7 @@ async function scrapeOnce(req, res, lightBudget = null, scrapeOptions = {}) {
         observed: {
           ...headObservations,
           h1: {
-            values: [],
+            values: headingsLight.h1Texts || [],
             count: Number(headingsLight.h1Count || 0),
             observed: true,
             source: headingsLight.h1Source || 'not_observed',
