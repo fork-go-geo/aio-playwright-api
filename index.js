@@ -12506,7 +12506,7 @@ function buildObservedCompanyProfileHubDetailRelationEvidenceV1_(hubCandidate, h
     (isOrganizationInformationContext_('', String(witness.label || '')) || isExplicitCompanyProfileLabelV1_(witness.label || '')) &&
     !/(?:加盟店|フランチャイズ|franchise|代理店|agency|dealer|\bfc|ＦＣ)/i.test(String(witness.label || ''));
   const navWitness = witnesses.some(witness => isCompanyWitness(witness) && witness.source === 'nav' && witness.navigationScope === true && witness.footerScope !== true);
-  const footerWitness = witnesses.some(witness => isCompanyWitness(witness) && witness.source === 'footer' && witness.footerScope === true && witness.navigationScope !== true);
+  const footerWitness = witnesses.some(witness => isCompanyWitness(witness) && witness.source === 'footer' && witness.footerScope === true && (namedService || witness.navigationScope !== true));
   if (!navWitness || !footerWitness) return null;
   try {
     const entry = new URL(String(hubCandidate.operatorRelationSourceOrigin || ''));
@@ -12527,7 +12527,7 @@ function buildObservedCompanyProfileHubDetailRelationEvidenceV1_(hubCandidate, h
           detailLink.url !== detail.href || observed.href !== detail.href ||
           !isExplicitCompanyProfileLabelV1_(detailLink.label) ||
           !witnesses.some(w => isCompanyWitness(w) && w.sourceEntryUrl === opts.entryKey && w.source==='nav' && w.navigationScope && !w.footerScope) ||
-          !witnesses.some(w => isCompanyWitness(w) && w.sourceEntryUrl === opts.entryKey && w.source==='footer' && w.footerScope && !w.navigationScope)) return null;
+          !witnesses.some(w => isCompanyWitness(w) && w.sourceEntryUrl === opts.entryKey && w.source==='footer' && w.footerScope)) return null;
       const home = new URL(link.href);
       if (home.origin !== entry.origin || home.username || home.password || home.search || home.hash ||
           !/^\/(?:index\.html?)?$/.test(home.pathname)) return null;

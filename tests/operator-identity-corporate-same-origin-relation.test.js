@@ -299,5 +299,10 @@ for (const mode of ['ec','media','saas','shop_facility','generic']) {
  for(const patch of [{sourceRunId:'old'},{entryKey:entryOrigin+'/'},{homeLink:null},{homeLink:{href:entryOrigin+'/partners',text:'株式会社検証'}},{homeLink:{href:entryOrigin+'/',text:'代理店」株式会社検証'}}])
   assert.equal(test(patch),null);
  for(const patch of [{address:''},{conflict:true},{companyName:'株式会社検証別社'}]) assert.equal(test({},patch),null);
+ c.operatorIdentityNavigationWitnesses[1].navigationScope=true;
+ assert.ok(test(),'独立した上部ナビがあればフッター内のnavもフッター根拠になる');
+ c.operatorIdentityNavigationWitnesses[0].footerScope=true;
+ assert.equal(test(),null,'同一フッター内のnavだけでは不十分');
+ c.operatorIdentityNavigationWitnesses[0].footerScope=false;
  c.operatorIdentityNavigationWitnesses.pop();assert.equal(test(),null);
 }
