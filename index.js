@@ -18313,7 +18313,7 @@ async function readCoverageObservationV2Page_(page) {
   }
 }
 
-async function observeCoverageObservationV2Candidates_(context, urls, lightBudget) {
+async function observeCoverageObservationV2Candidates_(context, urls, lightBudget, roles = {}) {
   const rows = [];
   for (const url of (Array.isArray(urls) ? urls : [])) {
     let candidate = null;
@@ -18333,12 +18333,23 @@ async function observeCoverageObservationV2Candidates_(context, urls, lightBudge
           failureKind:coverageObservationV2FailureKind_(String(status)), rateLimited:status===429 });
       }
       else {
+        // 本文量は遅延差し込みを待つ。導線だけの候補は必要な肯定根拠が揃えば待機を省く。
+        const sameOrigin = () => typeof candidate.url !== 'function' || new URL(candidate.url()).origin === new URL(url).origin;
+        if (!sameOrigin()) throw new Error('redirect_origin_mismatch');
+        if (!roles.service && (roles.faq || roles.breadcrumb)) {
+          const early = await readCoverageObservationV2Page_(candidate);
+          if (isCoverageObservationV2CompletePage_(early) && sameOrigin() &&
+              (!roles.faq || early.faqContent === true) && (!roles.breadcrumb || early.breadcrumbUi === true)) {
+            rows.push(early);
+            continue;
+          }
+        }
         // 初期DOM直後の遅延差し込みを、同じページ・同じ時間枠で待つ。
         const settle = Math.min(1500,endAt-Date.now(),getLightBudgetRemainingMs_(lightBudget,LIGHT_CORE_RESPONSE_RESERVE_MS));
         if (settle >= 500 && typeof candidate.waitForLoadState === 'function') {
           await candidate.waitForLoadState('networkidle',{timeout:settle}).catch(()=>{});
         }
-        if (typeof candidate.url === 'function' && new URL(candidate.url()).origin !== new URL(url).origin) throw new Error('redirect_origin_mismatch');
+        if (!sameOrigin()) throw new Error('redirect_origin_mismatch');
         rows.push(await readCoverageObservationV2Page_(candidate));
       }
     } catch (error) {
@@ -18397,7 +18408,9 @@ async function collectCoverageObservationsV2_(geoSignalsV1, page, pageUrl, conte
           candidateFacts.set(candidateUrl,{checked:false,attempted:false,renderComplete:false,frameComplete:false,failureKind:'access_denied'});
           continue;
         }
-        const rows = await observeCoverageObservationV2Candidates_(context, [candidateUrl],lightBudget);
+        const rows = await observeCoverageObservationV2Candidates_(context, [candidateUrl],lightBudget, {
+          service: serviceUrls.includes(candidateUrl), faq: faqUrls.includes(candidateUrl), breadcrumb: breadcrumbUrls.includes(candidateUrl)
+        });
         if (rows[0].rateLimited) rateLimited = true;
         candidateFacts.set(candidateUrl, rows[0]);
       }
