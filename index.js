@@ -3493,7 +3493,9 @@ function evaluateBoundedOperatorIdentityProbeCandidate_(candidate, siteMode) {
     try {
       const target = new URL(candidate.url), entry = new URL(candidate.operatorProfileEntryUrl);
       eligible = (candidate.source === 'footer' || (candidate.source === 'header' && !!normalizeSubpageJsonLdText(candidate.profileCompanyName))) && entry.origin === candidate.operatorRelationSourceOrigin &&
-        target.protocol === 'https:' && entry.protocol === 'https:' && target.origin !== entry.origin && target.pathname === '/' &&
+        target.protocol === 'https:' && entry.protocol === 'https:' && target.origin !== entry.origin &&
+        (target.pathname === '/' || (candidate.source === 'footer' && !!candidate.footerOwner &&
+          /^\/(?:profile|company|corporate)\/(?:index\.html?)?$/i.test(target.pathname))) &&
         !target.username && !target.password && !target.search && !target.hash && !isBlockedSubpageJsonLdHost(target.hostname);
     } catch (_) {}
     return Object.assign({},strict,{highConfidenceEligible:false,probeEligible:eligible,probeTier:'footer_brand_profile_discovery',probeSourceType:'company_profile'});
@@ -5702,6 +5704,19 @@ function parseSubpageJsonLdLightHtml(url, finalUrl, status, html, siteMode, opts
         selectedOperatorIdentityHub: opts && opts.operatorIdentitySelectedHub === true
       })
     : null;
+  if (opts.footerOwner) {
+    // 著作権者と会社サイトのロゴ表記、取得済み商号の一致を確認。運営関係は推定しない。
+    const logos = new Set($('.logo a[href="/"] img[alt]').map((_,el) =>
+      normalizeSubpageJsonLdText($(el).attr('alt')).normalize('NFKC').toLowerCase()).get());
+    const logo = [...logos][0] || '';
+    const suffix = ' ' + opts.footerOwner;
+    const name = logo.slice(0,-suffix.length);
+    if (status !== 200 || url !== finalUrl || logos.size !== 1 || !logo.endsWith(suffix) ||
+        !/(?:株式会社|有限会社|合同会社)/.test(name) ||
+        (operatorIdentityInfo?.companyName && name !== operatorIdentityInfo.companyName.normalize('NFKC').toLowerCase())) {
+      return {ok:false,url,finalUrl,status,error:'footer_owner_unconfirmed',errorStage:'parse'};
+    }
+  }
   if (operatorIdentityInfo && typeof operatorIdentityInfo === 'object') {
     const phoneScan = extractContactSignalsFromHtml_(html, finalUrl || url, status);
     operatorIdentityInfo.telephoneObservationV1 = { scope: 'company_profile_html', sourceUrl: finalUrl || url, complete: phoneScan.observationComplete, hasPhone: phoneScan.hasPhone };
@@ -6463,7 +6478,7 @@ async function fetchSubpageHtmlLightOnce_(url, opts = {}) {
           await retryTransient()) continue;
       const location = responseHeaderValueV1_(response && response.headers, 'location');
       if ([301, 302, 303, 307, 308].includes(status)) {
-        if (opts.directSellerNotice) return emptyHtmlFetchResult(currentUrl.href, status, 'seller_redirect_rejected', 'fetch');
+        if (opts.directSellerNotice || opts.footerOwner) return emptyHtmlFetchResult(currentUrl.href, status, opts.footerOwner ? 'profile_redirect_rejected' : 'seller_redirect_rejected', 'fetch');
         if (!location) return emptyHtmlFetchResult(currentUrl.toString(), status, buildFetchError('fetch', null, { reason: 'redirect_location_missing', status, finalUrl: currentUrl }), 'fetch');
         if (redirects >= SUBPAGE_HTML_MAX_REDIRECTS_V1_) return emptyHtmlFetchResult(currentUrl.toString(), status, buildFetchError('fetch', null, { reason: 'redirect_limit', status, finalUrl: currentUrl }), 'fetch');
         let target;
@@ -6519,7 +6534,7 @@ async function fetchSubpageHtmlLightOnce_(url, opts = {}) {
       try {
         const refresh = cheerio.load(html)('meta[http-equiv="refresh" i]').first().attr('content') || '';
         const match = String(refresh).match(/url\s*=\s*([^;]+)/i);
-        if (match && opts.directSellerNotice) return emptyHtmlFetchResult(finalUrl, status, 'seller_redirect_rejected', 'fetch');
+        if (match && (opts.directSellerNotice || opts.footerOwner)) return emptyHtmlFetchResult(finalUrl, status, opts.footerOwner ? 'profile_redirect_rejected' : 'seller_redirect_rejected', 'fetch');
         if (match && Number(opts._metaRefreshDepth || 0) < 1) {
           const target = new URL(String(match[1] || '').trim().replace(/^['"]|['"]$/g, ''), finalUrl);
           if (target.origin === initialUrl.origin && target.toString() !== finalUrl) return fetchSubpageHtmlLightOnce_(target.toString(), Object.assign({}, opts, { _metaRefreshDepth: Number(opts._metaRefreshDepth || 0) + 1 }));
@@ -6544,7 +6559,7 @@ async function fetchSubpageHtmlLightOnce_(url, opts = {}) {
 }
 
 async function fetchSubpageHtmlLight(url, opts = {}) {
-  if (opts.directSellerNotice) return fetchSubpageHtmlLightOnce_(url, opts);
+  if (opts.directSellerNotice || opts.footerOwner) return fetchSubpageHtmlLightOnce_(url, opts);
   return fetchSubpageWithTrailingSlashRetry_(url, retryUrl => fetchSubpageHtmlLightOnce_(retryUrl, opts));
 }
 
@@ -7616,6 +7631,26 @@ function collectOfficialExternalOperatorProfileCandidates_(links, origin) {
       } catch (_) { return false; }
     });
     const unique = Array.from(new Map(logos.concat(corporateFooter ? [corporateFooter] : []).map(link => [link.href, link])).values());
+    // 同一企業の会社情報・利用条件・個人情報保護の3導線は探索候補に限定する。
+    if (!unique.length && !corporateRoots.length && links?.corporateOwners?.length === 1) {
+      const footer = (links.footerLinks || []).filter(a => a.visible === true && a.footerScope === true);
+      const groups = [companyLabel,/^(?:サイト)?(?:ご利用について|利用規約|利用条件)$/, /^(?:プライバシーポリシー|個人情報保護方針)$/]
+        .map(re => footer.filter(a => re.test(normalizeSubpageJsonLdText(a.text))));
+      if (groups.every(group => group.length === 1)) {
+        try {
+          const [link,terms,privacy] = groups.map(group => group[0]);
+          const target = new URL(link.href), entry = new URL(link.sourceEntryUrl);
+          const trio = [link,terms,privacy];
+          if (entry.origin === sourceOrigin && entry.protocol === 'https:' && target.origin !== sourceOrigin &&
+              /^\/(?:profile|company|corporate)\/(?:index\.html?)?$/i.test(target.pathname) &&
+              new Set(trio.map(a=>a.href)).size === 3 && trio.every(a => {
+                const u = new URL(a.href);
+                return a.sourceEntryUrl === link.sourceEntryUrl && u.protocol === 'https:' && u.origin === target.origin &&
+                  !u.username && !u.password && !u.port && !u.search && !u.hash && validateSafeSubpageFetchUrlV1_(u).ok;
+              })) unique.push({...link,footerOwner:links.corporateOwners[0]});
+        } catch (_) { /* 不正なリンクは候補にしない */ }
+      }
+    }
     if (unique.length === 1) {
       const link = unique[0];
       const source = link.headerBrandCompanyName ? 'header' : 'footer';
@@ -7626,6 +7661,7 @@ function collectOfficialExternalOperatorProfileCandidates_(links, origin) {
       const notice = notices.length === 1 ? notices[0] : null;
       out.push({url:link.href,label:normalizeSubpageJsonLdText(link.text).slice(0,120),source,sources:[source],score:0,
         profileCompanyName:link.headerBrandCompanyName || null,
+        ...(link.footerOwner ? {footerOwner:link.footerOwner} : {}),
         ...(notice ? {sellerNotice:{url:notice.href,label:notice.text}} : {}),
         unconfirmedFooterProfileCandidate:true,operatorProfileEntryUrl:link.sourceEntryUrl,operatorRelationSourceOrigin:sourceOrigin});
     }
@@ -8356,9 +8392,11 @@ async function collectDiscoverLinksFromPage(page) {
     const visibleLogo = el => el && !el.closest('[hidden],[aria-hidden="true"]') &&
       el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
     const nameCore = value => clean(String(value || '').normalize('NFKC')).replace(/^(?:株式会社|有限会社|合同会社)|(?:株式会社|有限会社|合同会社)$/g, '').trim();
-    const copyrightNames = queryAllDeep('footer [class*="copyright" i],footer [class*="copy" i],[role="contentinfo"] [class*="copyright" i]', {maxNodes:40})
-      .filter(visibleLogo).map(el => {
-        const value = clean(el.innerText || el.textContent || '').normalize('NFKC');
+    const copyrightTexts = queryAllDeep('footer [class*="copyright" i],footer [class*="copy" i],[role="contentinfo"] [class*="copyright" i]', {maxNodes:40})
+      .filter(visibleLogo).map(el => clean(el.innerText || el.textContent || '').normalize('NFKC'));
+    const corporateOwners = [...new Set(copyrightTexts.map(text =>
+      text.match(/^(?:copyrights?\s*)?(?:©|\(c\))\s*(?:\d{4}(?:\s*[-–]\s*\d{4})?\s*)?([a-z][a-z .&'-]{1,90} corporation)(?:\s+all rights reserved\.?)?$/i)?.[1]?.toLowerCase()).filter(Boolean))];
+    const copyrightNames = copyrightTexts.map(value => {
         const match = value.match(/^(?:©|copyright(?:\s*\(c\))?)\s*(?:\d{4}(?:\s*[-–]\s*\d{4})?\s*)?(.+?)(?:\s*all rights reserved\.?)?$/i);
         const name = match && clean(match[1]);
         return name && name.length <= 120 && /(?:株式会社|有限会社|合同会社)/.test(name) ? name : '';
@@ -8455,7 +8493,7 @@ async function collectDiscoverLinksFromPage(page) {
         }
       }
     }
-    return { allLinks: allLinks.slice(0, 500), operatorRelationLinks, htmlSitemapLinks, navLinks, footerLinks };
+    return { corporateOwners, allLinks: allLinks.slice(0, 500), operatorRelationLinks, htmlSitemapLinks, navLinks, footerLinks };
   }).catch(() => ({ allLinks: [], operatorRelationLinks: [], htmlSitemapLinks: [], navLinks: [], footerLinks: [] }));
 }
 
@@ -14136,6 +14174,9 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
     if (!operatorIdentityInfo) {
       const operatorCandidates = operatorSelectionPlan.selected;
       let operatorCandidate = operatorCandidates[0] || null;
+      if (operatorCandidate?.footerOwner && (opts.executionAuth || operatorCandidates.length !== 1 ||
+          operatorCandidate.operatorProfileEntryUrl !== normalized.topUrl || opts.entryKey !== normalized.topUrl ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(opts.sourceRunId||'')))) operatorCandidate = null;
       const brand = operatorCandidate;
       // 既存の外部会社トップ探索を置き換える。追加巡回、認証、転送、別runの利用は禁止。
       if (siteMode === 'ec' && !opts.executionAuth && brand?.unconfirmedFooterProfileCandidate === true &&
@@ -14208,6 +14249,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
           allowExplicitOperatorHttpsDowngradeRecovery,
           operatorIdentityNoSaveRedirectDebug: opts.operatorIdentityNoSaveRedirectDebug === true,
           collectOperatorSecondPageCompanyProfileLink: operatorProbeSourceType === 'company_profile',
+          footerOwner: operatorCandidate.footerOwner,
           operatorPolicyContextV1: operatorCandidate.operatorPolicyContextV1
         };
         let operatorPage = htmlPages.find(page => page.url === operatorCandidate.url && isDeniedSubpageV1_(page)) || null;
@@ -14436,6 +14478,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
             operatorIdentitySourceType: 'company_profile',
             highConfidenceCompanyProfile: true,
             collectOperatorSecondPageCompanyProfileLink: collectLinks === true,
+            footerOwner: operatorCandidate.footerOwner,
             operatorPolicyContextV1: operatorCandidate.operatorPolicyContextV1
           });
           const page = result && Array.isArray(result.pages) ? result.pages[0] : null;

@@ -45,6 +45,38 @@ const directLinks=h.collectExplicitCompanyProfileDetailLinksFromHtml_('<a href="
 assert.equal(directLinks.length,1);assert.equal(directLinks[0].url,company+'profile/about');
 assert.equal(h.collectExplicitCompanyProfileDetailLinksFromHtml_('<a href="/profile/group/other/profile">会社概要</a>',company).length,0);
 (async()=>{
+ // 会社情報・利用条件・プライバシーの独立導線は非肯定の探索だけに使う。
+ for(const kind of ['valid','auth','stale','missing','duplicate','hidden','other','ambiguous','wrong_logo','wrong_name','redirect','failed']){
+  const owner='example corporation',landing=company+'profile/index.html',target=company+'profile/corporate.html';
+  const links=['会社情報','サイトご利用について','プライバシーポリシー'].map((text,i)=>({
+   href:[landing,company+'terms',company+'privacy'][i],text,sourceEntryUrl:entry,visible:true,footerScope:true}));
+  if(kind==='missing')links.pop();
+  if(kind==='duplicate')links.push({...links[0]});
+  if(kind==='hidden')links[1].visible=false;
+  if(kind==='other')links[1].href='https://other.fixture.invalid/terms';
+  const cs=h.collectOfficialExternalOperatorProfileCandidates_({footerLinks:links,corporateOwners:kind==='ambiguous'?[owner,'other corporation']:[owner]},origin);
+  const plan=h.buildOperatorIdentityProbeSelectionPlan_(cs,'saas',2);
+  const discovered={candidates:[],totalCandidates:0,sourceSummary:{},errors:[],operatorIdentityCandidates:cs,operatorIdentityAuditCandidates:cs,operatorIdentitySelectionPlan:plan};
+  const signals={},calls=[];
+  await runtime.exports.runFixture(discovered,async(urls,opts)=>({pages:urls.map(url=>{
+   calls.push(url);
+   if(kind==='failed')return {url,ok:false,status:403};
+   const logo='<p class="logo"><a href="/"><img alt="架空株式会社 '+(kind==='wrong_logo'?'other corporation':owner)+'"></a></p>';
+   const html=logo+'<h1>会社情報</h1><main>'+(url===landing?'<a href="/profile/corporate.html">会社概要</a>':
+    '<dl><dt>商号</dt><dd>'+(kind==='wrong_name'?'別':'架空')+'株式会社</dd><dt>所在地</dt><dd>東京都千代田区架空1-2-3</dd></dl>')+'</main>';
+   return h.parseSubpageJsonLdLightHtml(url,kind==='redirect'?company:url,200,html,'saas',opts);
+  })}),signals,entry,{siteMode:'saas',maxObserve:5,lightBudget:h.createLightRequestBudget_(Date.now()),sourceRunId:runId,entryKey:kind==='stale'?company:entry,executionAuth:kind==='auth'?{}:null});
+  const info=signals.trustSignals?.operatorIdentityInfo;
+  assert.notEqual(info?.hasOperatorInfo,true,kind);
+  if(kind==='valid'){
+   assert.deepEqual(calls,[landing,target]);assert.equal(info.provenance.relation,'unconfirmed');
+   assert.equal(signals.operatorIdentityObservationV1.scopeComplete,true);
+  }else{
+   assert.notEqual(info?.provenance?.source,'bounded_footer_brand_profile_probe',kind);
+   assert.notEqual(signals.operatorIdentityObservationV1?.scopeComplete,true,kind);
+   if(!['wrong_name','wrong_logo','redirect','failed'].includes(kind))assert.equal(calls.length,0,kind);
+  }
+ }
  for (const kind of ['valid','phone','name','heading','redirect','foreign','hidden','duplicate','entry','run','auth','failed']) {
   const sellerUrl=company+'legal/', calls=[],signals={};
   const notice={href:kind==='foreign'?detail.replace('operator','other'):sellerUrl,text:'特定商取引法表記',visible:kind!=='hidden',footerScope:true,sourceEntryUrl:entry};
