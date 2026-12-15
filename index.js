@@ -24001,8 +24001,17 @@ async function scrapeOnce(req, res, lightBudget = null, scrapeOptions = {}) {
 
   // メモリが既に逼迫している場合はソフトフェイル（Render の再起動ループ回避）
   const RSS_HARD_LIMIT = Number(process.env.RSS_HARD_LIMIT || 900 * 1024 * 1024); // ~900MB 目安
-  if (process.memoryUsage().rss > RSS_HARD_LIMIT) {
-    return res.status(503).json({ error: 'over_memory_limit', hint: 'reduce concurrency or upgrade instance' });
+  const admission = process.memoryUsage();
+  if (admission.rss > RSS_HARD_LIMIT) {
+    // 非永続のスクレイプキャッシュのみ破棄。回収後も超過なら従来どおり拒否。
+    const evicted = scrapeCache.size;
+    scrapeCache.clear();
+    if (typeof global.gc === 'function') global.gc();
+    const after = process.memoryUsage();
+    console.log('[RSS_ADMISSION]',JSON.stringify({evicted,before:admission,after,limit:RSS_HARD_LIMIT}));
+    if (after.rss > RSS_HARD_LIMIT) {
+      return res.status(503).json({ error: 'over_memory_limit', hint: 'reduce concurrency or upgrade instance' });
+    }
   }
 
   let browser = null;
@@ -31548,6 +31557,7 @@ if (require.main === module) {
 }
 
 module.exports.__lightBudgetTestHooks = {
+  hasSitemapPrefixEvidenceV1_,
   collectHtmlContentJsonLdSummaryLight,
   normalizeDiscoverTopUrl,
   resolveLightEntryNavigationV1_,

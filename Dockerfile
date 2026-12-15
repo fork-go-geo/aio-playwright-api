@@ -20,4 +20,4 @@ COPY --chown=pwuser:pwuser . .
 EXPOSE 8080
 
 # 起動（package.json の "start": "node index.js" を想定）
-CMD ["npm", "start"]
+CMD ["node", "--expose-gc", "index.js"]
