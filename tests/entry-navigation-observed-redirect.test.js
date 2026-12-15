@@ -36,5 +36,25 @@ async function resolve(stat, response, extra={}){
  vm.runInNewContext(source.slice(start,end),ctx);
  await ctx.requestValidatedSubpageHtmlV1_(new URL(initial),{method:'HEAD'});assert.equal(sent.method,'HEAD');assert.equal(typeof sent.lookup,'function');assert.equal(sent.agent,false);
  await ctx.requestValidatedSubpageHtmlV1_(new URL(initial),{});assert.equal(sent.method,'GET');
+ // 大容量XMLの分割受信と単一チャンク受信。拒否や別originは存在根拠にしない。
+ ctx.hasSitemapPrefixEvidenceV1_=require('../index.js').__lightBudgetTestHooks.hasSitemapPrefixEvidenceV1_;
+ for(const kind of ['single','split','foreign','denied','normal','disabled']){
+  const root=new URL(initial).origin;
+  const data=Buffer.from('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>'+
+   (kind==='foreign'?'https://other.example':root)+'/a</loc></url></urlset>'.padEnd(8240));
+  let destroyed=false;
+  http.request=(_,cb)=>({once(){},end(){
+   const res=new (require('events').EventEmitter)();
+   Object.assign(res,{statusCode:kind==='denied'?403:200,headers:{'content-length':String(kind==='normal'?data.length:50000)},
+    socket:{remoteAddress:'93.184.216.34'},destroy(){destroyed=true;}});
+   cb(res);
+   if(kind==='split'){res.emit('data',data.subarray(0,48));res.emit('data',data.subarray(48));}
+   else res.emit('data',data);
+   if(!destroyed)res.emit('end');
+  }});
+  const fetchXml=ctx.requestValidatedSubpageHtmlV1_(new URL(initial),{maxBytes:16384,sitemapProbe:kind!=='disabled'});
+  if(['normal','disabled','denied'].includes(kind)){await fetchXml;assert.equal(destroyed,false);}
+  else {await assert.rejects(fetchXml,e=>e.code==='HTML_BODY_TOO_LARGE' && e.sitemapRootObserved===(kind!=='foreign'));assert(destroyed);}
+ }
  console.log('observed entry redirect navigation: passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

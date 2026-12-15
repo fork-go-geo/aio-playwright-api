@@ -6093,14 +6093,18 @@ async function requestValidatedSubpageHtmlV1_(target, opts = {}) {
         }
         const chunks = [];
         let size = 0;
+        // 容量超過が確定した公開XMLは、既存の存在判定に必要な先頭だけを読む。
+        const oversizedXml = opts.sitemapProbe && response.statusCode === 200 &&
+          Number(response.headers?.['content-length']) > maxBytes;
         response.on('data', chunk => {
+          if (settled) return;
           const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           size += part.length;
-          if (size > maxBytes) {
+          if (size > maxBytes || (oversizedXml && size >= 8192)) {
             const error = new Error('html_body_too_large'); error.code = 'HTML_BODY_TOO_LARGE';
             // 上限を超えても、転送なしの公開XMLで確認済みの存在証拠だけを保持する。
-            if (opts.sitemapProbe && response.statusCode === 200 && chunks.length) {
-              const prefix = Buffer.concat(chunks, Math.min(8192,size-part.length)).toString('utf8');
+            if (opts.sitemapProbe && response.statusCode === 200) {
+              const prefix = Buffer.concat([...chunks, part], Math.min(8192,size,maxBytes)).toString('utf8');
               error.sitemapRootObserved = hasSitemapPrefixEvidenceV1_(prefix,parsed.origin);
             }
             try { response.destroy(error); } catch (_) {}
@@ -8231,9 +8235,11 @@ async function collectDiscoverSitemapCandidates(origin, candidateMap, sourceSumm
     }
     // 同一実行・同一URLの不在または上限到達前のXML存在根拠を再利用。
     if (opts.profileContext && !opts.executionAuth && rootRes.finalUrl === sitemapUrl &&
-        (rootRes.status === 404 || rootRes.status === 410 || rootRes.sitemapRootObserved === true)) {
+        (rootRes.status === 404 || rootRes.status === 410 || rootRes.sitemapRootObserved === true ||
+         (rootRes.ok && rootRes.status === 200 && hasSitemapPrefixEvidenceV1_(rootRes.text.slice(0,8192),origin)))) {
       const cache = opts.profileContext.xmlMissing || (opts.profileContext.xmlMissing = new Map());
-      cache.set(sitemapUrl, rootRes);
+      // 取得済みの本文全体を保持せず、確認済みの先頭部分だけを渡す。
+      cache.set(sitemapUrl, rootRes.ok ? {...rootRes,text:rootRes.text.slice(0,8192)} : rootRes);
     }
     if (!rootRes.ok) {
       errors.push({ source: 'sitemap', message: `${sitemapUrl}: ${rootRes.status || rootRes.error || 'fetch_failed'}` });

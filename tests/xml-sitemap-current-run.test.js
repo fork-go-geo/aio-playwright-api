@@ -42,6 +42,29 @@ const policy=()=>Object.assign(hooks.buildAiPolicyTrustSignalV1_(origin,{robots:
    assert.equal(current.llmsFullTxt.httpStatus,410);
   }
  }
+ // 発見段階で確認した同一URLの公開XMLは、同じ診断中に再取得しない。
+ const discovery={URL,hasSitemapPrefixEvidenceV1_:hooks.hasSitemapPrefixEvidenceV1_,
+  parseDiscoverSitemapXml:()=>({urlLocs:[origin+'/a'],sitemapLocs:[]}),addDiscoverSubpageCandidate(){}};
+ vm.runInNewContext(source.slice(source.indexOf('async function collectDiscoverSitemapCandidates('),source.indexOf('async function collectDiscoverLinksFromPage(')),discovery);
+ for (const kind of ['complete','large','redirect','auth','foreign','html']) {
+  const profileContext={};
+  discovery.fetchDiscoverSubpageText=async url=>{
+   if(kind==='large')return {ok:false,status:200,sitemapRootObserved:true,finalUrl:url};
+   const loc=kind==='foreign'?'https://other.example':origin;
+   const text=kind==='html'?'<html/>':'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>'+loc+'/a</loc></url></urlset>';
+   return {...response(200,text),finalUrl:kind==='redirect'?origin+'/other':url};
+  };
+  await discovery.collectDiscoverSitemapCandidates(origin,new Map(),{},[],{profileContext,executionAuth:kind==='auth'?{}:null});
+  const cache=profileContext.xmlMissing;
+  assert.equal(!!cache,['complete','large'].includes(kind),kind);
+  if(!cache)continue;
+  let calls=0;
+  context.safePageRequestGetV1_=async()=>{calls++;throw Error('unexpected repeated fetch');};
+  const current=Object.assign(hooks.buildAiPolicyTrustSignalV1_(origin,{robots:response(200,'User-agent: *')}),{sourceRunId:run,sourceEntryUrl:entry});
+  const observed=await context.collectLightPostCoverageSupplementals_({request:{get(){}}},entry,{aiPolicy:current,sourceRunId:run,xmlMissing:cache});
+  assert.equal(calls,0);assert.equal(observed.sitemapDiscovery.exists,true);
+  assert.equal(!!observed.sitemapDiscovery.responses[0].rootOnly,kind==='large');
+ }
  const requests=[],auth={scope:'test'};let pageCalls=0;
  context.fetchDiscoverSubpageText=async(url,ms,a)=>{requests.push(url);assert(ms<=10000);assert.equal(a,auth);return response(200,'<urlset></urlset>');};
  context.safePageRequestGetV1_=async(page,url)=>{pageCalls++;const r=response(url.endsWith('robots.txt')?404:200,'<urlset></urlset>');return {ok:()=>r.ok,status:()=>r.status,headers:()=>({}),text:async()=>r.text};};
