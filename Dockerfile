@@ -20,4 +20,5 @@ COPY --chown=pwuser:pwuser . .
 EXPOSE 8080
 
 # 起動（package.json の "start": "node index.js" を想定）
-CMD ["node", "--expose-gc", "index.js"]
+# 連続診断でのヒープ拡張を抑え、RSSの受付上限は維持する。
+CMD ["node", "--optimize-for-size", "--expose-gc", "index.js"]
