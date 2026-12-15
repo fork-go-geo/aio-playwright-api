@@ -23,7 +23,7 @@ const forbidden403 = { ok: false, errorStage: 'fetch', error: 'http status=403' 
 const timedOut = { ok: false, errorStage: 'timeout', error: 'timeout' };
 const budgetExhausted = { ok: false, errorStage: 'budget', error: 'overall_budget_exhausted' };
 assert.strictEqual(hooks.canAttemptOperatorIdentityFallbackV1_(downgrade, fallback), true);
-assert.strictEqual(hooks.canAttemptOperatorIdentityFallbackV1_(forbidden403, fallback), true);
+assert.strictEqual(hooks.canAttemptOperatorIdentityFallbackV1_(forbidden403, fallback), false);
 assert.strictEqual(hooks.canAttemptOperatorIdentityFallbackV1_(timedOut, fallback), true);
 assert.strictEqual(hooks.canAttemptOperatorIdentityFallbackV1_(budgetExhausted, fallback), false);
 assert.strictEqual(hooks.canAttemptOperatorIdentityFallbackV1_({ ok: true }, fallback), false);
@@ -98,7 +98,7 @@ console.log(JSON.stringify({
   cases: {
     primarySuccessPriority: true,
     downgradeSafeFallback: true,
-    http403SafeFallback: true,
+    http403Stopped: true,
     timeoutSafeFallback: true,
     normalizedDuplicateUrlSkipped: true,
     noFallbackWhenAbsent: true,

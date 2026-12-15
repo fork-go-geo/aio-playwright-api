@@ -61,15 +61,15 @@ const policy=()=>Object.assign(hooks.buildAiPolicyTrustSignalV1_(origin,{robots:
   context.safePageRequestGetV1_=async(page,url)=>{paths.push(url);return {ok:()=>false,status:()=>status,headers:()=>({})};};
   const page={request:{get(){}}};
   result=await context.collectLightPostCoverageSupplementals_(page,entry,{aiPolicy:plain,sourceRunId:run});
-  assert.equal(new Set(paths).size,5);
-  assert.equal(paths.length,5);
+  assert.equal(new Set(paths).size,status===404?5:1);
+  assert.equal(paths.length,status===404?5:1);
   assert.equal(result.sitemapDiscovery.exists,status===404?false:null);
   assert.equal(result.sitemapDiscovery.checked,status===404);
   const xmlMissing=new Map(paths.slice(0,3).map(url=>[url,response(404)]));
   paths.length=0;
   result=await context.collectLightPostCoverageSupplementals_(page,entry,{aiPolicy:plain,sourceRunId:run,xmlMissing});
-  assert.equal(paths.length,2);
-  assert.equal(result.sitemapDiscovery.responses.length,5);
+  assert.equal(paths.length,status===404?2:1);
+  assert.equal(result.sitemapDiscovery.responses.length,status===404?5:2);
   assert.equal(result.sitemapDiscovery.exists,status===404?false:null);
  }
  // 外側deadlineが切れても開始済みURL/robots根拠は保持し、遅延成功を採用しない。

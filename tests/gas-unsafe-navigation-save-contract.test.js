@@ -10,7 +10,7 @@ const source = fs.readFileSync(gasPath, 'utf8');
 const non200At = source.indexOf('if (code !== 200) {');
 const non200ReturnAt = source.indexOf('return buildRenderNon200FetchResultV1_(code, api, errorText, contentType);', non200At);
 const successGateAt = source.indexOf('if (sigRes && sigRes.ok && sigRes.sig && typeof sigRes.sig === \'object\') {');
-const saveAt = source.indexOf('var saveRes = setDiagnosisDetailToSheet(origin, dateJST, detailPayload, meta2);');
+const saveAt = source.indexOf('saveRes = setDiagnosisDetailToSheet(origin, dateJST, detailPayload, meta2);');
 
 assert.ok(non200At >= 0, 'Cloud Run non-200 branch exists');
 assert.ok(non200ReturnAt > non200At, 'Cloud Run non-200 branch returns failure payload');

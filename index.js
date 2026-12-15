@@ -370,6 +370,7 @@ async function discoverSitemapFromOrigin_(origin, fetchText, options = {}) {
       return true;
     })).catch(() => false);
     if (found) return result;
+    if (result.responses.some(row => [401,403,429].includes(row.httpStatus))) break;
     if (deadlineAt && Date.now() >= deadlineAt) {
       if (unique[i + 1]) result.failures.push({ url:unique[i + 1].url, httpStatus:null, reason:'deadline_exceeded' });
       break;
@@ -6446,6 +6447,10 @@ async function fetchSubpageHtmlLightOnce_(url, opts = {}) {
           if (target.origin === initialUrl.origin && target.toString() !== finalUrl) return fetchSubpageHtmlLightOnce_(target.toString(), Object.assign({}, opts, { _metaRefreshDepth: Number(opts._metaRefreshDepth || 0) + 1 }));
         }
       } catch (_) {}
+      if (opts.profileHtml && opts.profileHtml.url === url && url === finalUrl && status === 200 &&
+          !redirects && !opts._metaRefreshDepth && !opts.executionAuth && html && /text\/html/i.test(contentType)) {
+        opts.profileHtml.html = html;
+      }
       try { return Object.assign(parseSubpageJsonLdLightHtml(url, finalUrl, status, html, opts.siteMode, opts), {
         observationSource: 'html-fetch-light', observationMethod: 'html_fetch_light', errorStage: null,
         redirectAuditV1: httpsRecoveryAuditV1
@@ -7369,7 +7374,14 @@ function addDiscoverSubpageCandidate(map, rawUrl, source, origin, reason, source
   const existing = map.get(key);
   if (existing) {
     if (!existing.sources.includes(source)) existing.sources.push(source);
-    if (label && !existing.label) existing.label = label.slice(0, 120);
+    // 同一URLの汎用ラベルが後着の明示的な会社概要リンクを隠さないようにする。
+    // 大文字小文字や末尾スラッシュを畳んだキーだけでは証拠を昇格しない。
+    const strongerProfileLabel = navigationWitness && existing.url === url &&
+      ((source === 'nav' && navigationWitness.navigationScope) || (source === 'footer' && navigationWitness.footerScope)) &&
+      isCompanyProfileRouteV1_(new URL(url).pathname) &&
+      isExplicitCompanyProfileLabelV1_(navigationWitness.label) &&
+      !isExplicitCompanyProfileLabelV1_(existing.label) && !isLegalOperatorCandidateText_(existing.label);
+    if (label && (!existing.label || strongerProfileLabel)) existing.label = label.slice(0, 120);
     if (pageType && !existing.pageType) existing.pageType = pageType;
     if ((sourcePriority[source] || 0) > (sourcePriority[existing.source] || 0)) {
       existing.source = source;
@@ -8118,6 +8130,11 @@ async function collectDiscoverSitemapCandidates(origin, candidateMap, sourceSumm
   const roots = ['/sitemap.xml', '/sitemap_index.xml', '/sitemap-index.xml'].map(path => origin.replace(/\/$/, '') + path);
   for (const sitemapUrl of roots) {
     const rootRes = await fetchDiscoverSubpageText(sitemapUrl, 8000, opts.executionAuth || null);
+    if ([401,403,429].includes(rootRes.status)) {
+      if (opts.profileContext) opts.profileContext.xmlDenied = true;
+      errors.push({ source: 'sitemap', message: String(rootRes.status) });
+      break;
+    }
     // 同一実行・同一URLで確定した不在だけを後段のXML確認に再利用する。
     if (opts.profileContext && !opts.executionAuth && rootRes.finalUrl === sitemapUrl &&
         (rootRes.status === 404 || rootRes.status === 410)) {
@@ -10294,15 +10311,25 @@ async function resolveContactDestinationLight_(origin, existingPages, hasContact
   let result = evaluateContactDestinationPages_(origin, existingPages, hasContactCandidate ? 'candidate_probe' : 'observed_contact_page', existingUrls, opts);
   if (result.hasContactDestination === true || hasContactCandidate) return result;
   const standardUrls = ['/contact/', '/contact_us/', '/contact-us/', '/inquiry/', '/otoiawase/'].map(path => origin + path);
-  const htmlObserved = await fetchSubpageHtmlLightUrls_(standardUrls, { siteMode: opts.siteMode });
-  let pages = Array.isArray(htmlObserved && htmlObserved.pages) ? htmlObserved.pages : [];
-  result = evaluateContactDestinationPages_(origin, pages, 'standard_path_probe', standardUrls, opts);
-  if (result.hasContactDestination === true) return result;
+  const pages = [], attempted = [];
+  for (const url of standardUrls) {
+    const known = (existingPages || []).find(page => page && page.url === url);
+    const page = known || (await fetchSubpageHtmlLightUrls_([url], {
+      siteMode: opts.siteMode, lightBudget: opts.lightBudget, fetchImpl: opts.fetchImpl,
+      reserveMs: LIGHT_CORE_RESPONSE_RESERVE_MS
+    })).pages[0];
+    if (page.errorStage !== 'budget') attempted.push(url);
+    pages.push(page);
+    result = evaluateContactDestinationPages_(origin, pages, 'standard_path_probe', attempted, opts);
+    if (result.hasContactDestination === true || isDeniedSubpageV1_(page) || page.errorStage === 'budget') return result;
+  }
   const playwrightCandidate = pages.find(page => page && page.ok === true && (() => {
     try { return /\/(?:contact|contact_us|contact-us|inquiry|otoiawase)\/$/i.test(new URL(page.finalUrl || page.url).pathname); } catch (_) { return false; }
   })());
   if (playwrightCandidate && (result.hasContactDestination === null || !isSubpageHtmlLightObservationSufficient_(playwrightCandidate))) {
-    const scoped = await fetchSubpagePlaywrightScopedLight(playwrightCandidate.finalUrl || playwrightCandidate.url, { siteMode: opts.siteMode, timeout: 8000, context: opts.context });
+    const timeout = takeLightBudgetTimeoutMs_(opts.lightBudget,'contact_destination_render',8000,LIGHT_CORE_RESPONSE_RESERVE_MS,1000);
+    if (!timeout) return result;
+    const scoped = await fetchSubpagePlaywrightScopedLight(playwrightCandidate.finalUrl || playwrightCandidate.url, { siteMode: opts.siteMode, timeout, context: opts.context });
     pages = pages.map(page => String(page && page.url || '') === String(playwrightCandidate.url || '') ? scoped : page);
     result = evaluateContactDestinationPages_(origin, pages, 'standard_path_probe', standardUrls, opts);
   }
@@ -12927,11 +12954,16 @@ function selectOperatorIdentityProbeCandidate_(candidates, siteMode) {
   return selectOperatorIdentityProbeCandidates_(candidates, siteMode, 1)[0] || null;
 }
 
+function isDeniedSubpageV1_(page) {
+  return !!page && ([401,403,429].includes(Number(page.status)) || [401,403,429].includes(page.trailingSlashRetryStatus) ||
+    /\b(?:HTTP\s+|status=)(401|403|429)\b/i.test(String(page.error || '')));
+}
+
 function canAttemptOperatorIdentityFallbackV1_(landingPage, fallbackCandidate) {
   if (!fallbackCandidate || !fallbackCandidate.url || !landingPage || landingPage.ok === true) return false;
   // The shared light budget remains authoritative. Do not schedule another
   // request when it has already rejected the primary before fetch.
-  return normalizeOperatorIdentityProbeErrorCodeV1_(landingPage) !== 'budget_exhausted';
+  return !isDeniedSubpageV1_(landingPage) && normalizeOperatorIdentityProbeErrorCodeV1_(landingPage) !== 'budget_exhausted';
 }
 
 function pickBestContactSignals_(pages, scope = {}) {
@@ -13022,7 +13054,7 @@ function pickBestContactSignals_(pages, scope = {}) {
         [profile.record,profile.record.provenance,profile.record.identityEvidenceV1].filter(Boolean).some(record => ['runId','sourceRunId'].some(field => record[field] != null && String(record[field]) !== run) || (record.entryKey != null && discoverSubpageCandidateKey(record.entryKey) !== key)) ||
         !phone || !profileUrl || !auditEntry || profileUrl.host !== auditEntry.host || profileUrl.scheme !== auditEntry.scheme || profileUrl.port !== auditEntry.port || phone.complete !== true || phone.hasPhone !== false || discoverSubpageCandidateKey(phone.sourceUrl) !== discoverSubpageCandidateKey(profile.record.sourceUrl))) return reject('profile_scope_incomplete');
     if (scope.observationAudit) scope.observationAudit.pickerReason = currentEntryScope ? 'current_entry_scope_complete' : 'company_profile_scope_complete';
-    return { hasPhone: false, telephone: null, observationComplete: true, sourceRunId: run, entryKey: key, ...(currentEntryScope ? { hasAddress: false, addressObserved: true } : {}), scope: currentEntryScope ? scope.observationScope : 'entry_company_profile_navigation_standard_contacts', source: currentEntryScope ? 'bounded_current_entry_contact_observation_v1' : 'bounded_company_phone_observation_v1' };
+    return { hasPhone: false, telephone: null, observationComplete: true, sourceRunId: run, entryKey: key, ...addressSignals, scope: currentEntryScope ? scope.observationScope : 'entry_company_profile_navigation_standard_contacts', source: currentEntryScope ? 'bounded_current_entry_contact_observation_v1' : 'bounded_company_phone_observation_v1' };
   }
   const best = candidates[0];
   return {
@@ -13460,7 +13492,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
     if (!selectedCandidates.length && !(discovered.operatorIdentitySelectionPlan && discovered.operatorIdentitySelectionPlan.selected.length) &&
         !(entryDeclarationOnly && entryDeclarationOnly.operatorIdentityInfo)) {
       attachContactDestination_(geoSignalsV1, await resolveContactDestinationLight_(normalized.origin, [], hasContactCandidate, {
-        siteMode,
+        siteMode, lightBudget,
         sourceRunId: opts.sourceRunId, entryKey: opts.entryKey || normalized.topUrl,
         context: opts && opts.context
       }));
@@ -13584,10 +13616,16 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
         }));
       } catch (_) {}
     }
+    // 代表下層と先頭の会社概要が同一なら、今回の公開HTMLだけを専用パーサに再利用する。
+    const selectedProfile = discovered.operatorIdentitySelectionPlan?.selected?.[0];
+    const profileHtml = !opts.executionAuth && opts.sourceRunId && selectedProfile &&
+      selectedProfile.operatorIdentityProbeSourceType !== 'legal' &&
+      !selectedProfile.operatorPolicyContextV1 && !selectedProfile.officialExternalOperatorProfile
+      ? { url: selectedProfile.url } : null;
     const htmlObserved = scopedPlaywrightSubpageObservation
       ? { pages: [] }
       : await fetchSubpageHtmlLightUrls_(selectedCandidates.map(candidate => candidate.url), {
-          siteMode,
+          siteMode, profileHtml,
           lightBudget,
           // Core DOM observation is already complete here.  Divide the
           // remaining coverage allowance across the priority pages, while
@@ -13652,7 +13690,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
       ? []
       : selectedCandidates.filter((candidate, index) => {
           const candidateUrl = String(candidate && candidate.url || '');
-          return !scopedFallbackCandidateUrls.has(candidateUrl) && !isSubpageHtmlLightObservationSufficient_(htmlPages[index]);
+          return !isDeniedSubpageV1_(htmlPages[index]) && !scopedFallbackCandidateUrls.has(candidateUrl) && !isSubpageHtmlLightObservationSufficient_(htmlPages[index]);
         });
     const scopedFallbackPages = [];
     if (scopedFallbackCandidates.length) {
@@ -13842,7 +13880,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
       retainedFormalEvidencePages.map(page => compactSubpageJsonLdObservation_(page))
     );
     attachContactDestination_(geoSignalsV1, await resolveContactDestinationLight_(normalized.origin, observations, hasContactCandidate, {
-      siteMode,
+      siteMode, lightBudget,
       sourceRunId: opts.sourceRunId, entryKey: opts.entryKey || normalized.topUrl,
       context: opts && opts.context
     }));
@@ -13977,7 +14015,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
           secondProbeUrl: null,
           secondProbeResult: null
         };
-        const operatorProbeResult = await fetchSubpageHtmlLightUrls_([operatorCandidate.url], {
+        const operatorOptions = {
           siteMode,
           lightBudget,
           htmlFetchTimeoutMs: lightBudget ? LIGHT_COVERAGE_PRIORITY_HTML_MAX_MS : 4000,
@@ -13991,8 +14029,21 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
           operatorIdentityNoSaveRedirectDebug: opts.operatorIdentityNoSaveRedirectDebug === true,
           collectOperatorSecondPageCompanyProfileLink: operatorProbeSourceType === 'company_profile',
           operatorPolicyContextV1: operatorCandidate.operatorPolicyContextV1
-        });
-        let operatorPage = operatorProbeResult && Array.isArray(operatorProbeResult.pages) ? operatorProbeResult.pages[0] : null;
+        };
+        let operatorPage = htmlPages.find(page => page.url === operatorCandidate.url && isDeniedSubpageV1_(page)) || null;
+        if (profileHtml && profileHtml.html && profileHtml.url === operatorCandidate.url &&
+            operatorProbeSourceType === 'company_profile' && !operatorCandidate.operatorPolicyContextV1 &&
+            !operatorOptions.allowExplicitExternalCompanyRedirect && !allowExplicitOperatorHttpsDowngradeRecovery &&
+            htmlPages.some(p => p && p.ok && p.url === profileHtml.url && p.finalUrl === profileHtml.url)) {
+          try {
+            operatorPage = parseSubpageJsonLdLightHtml(profileHtml.url, profileHtml.url, 200, profileHtml.html, siteMode, operatorOptions);
+          } catch (_) { operatorPage = null; } finally { delete profileHtml.html; }
+        }
+        operatorIdentityProbe.reusedCoverageHtml = operatorPage?.ok === true;
+        if (!operatorPage) {
+          const operatorProbeResult = await fetchSubpageHtmlLightUrls_([operatorCandidate.url], operatorOptions);
+          operatorPage = operatorProbeResult?.pages?.[0] || null;
+        }
         let completedOperatorProbePath = [];
         let completedOperatorProbeCandidate = operatorCandidate;
         operatorIdentityProbe.totalOperatorProbeCount = 1;
@@ -14084,7 +14135,8 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
         // the same safe fetcher and never enables a second traversal, keeping
         // the historical maximum of three operator requests intact.
         const fallbackCandidate = operatorCandidates[1] || null;
-        if (canAttemptOperatorIdentityFallbackV1_(operatorPage, fallbackCandidate)) {
+        if (canAttemptOperatorIdentityFallbackV1_(operatorPage, fallbackCandidate) &&
+            !htmlPages.some(page => page.url === fallbackCandidate.url && isDeniedSubpageV1_(page))) {
           selectedOperatorIdentityFallbackCandidate = fallbackCandidate;
           const fallbackSourceType = fallbackCandidate.operatorIdentityProbeSourceType === 'legal' ? 'legal' : 'company_profile';
           operatorIdentityProbe.fallbackProbeAttempted = true;
@@ -14480,6 +14532,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
         secondProbeResult: operatorIdentityProbe && operatorIdentityProbe.secondProbeResult
       }
     );
+    geoSignalsV1.operatorIdentityCandidateAuditV1.reusedCoverageHtml = operatorIdentityProbe.reusedCoverageHtml === true;
     geoSignalsV1.operatorIdentityCandidateAuditV1.observedCompanyProfileReason = observedCompanyProfileIdentity.reason;
     // This bounded provenance record is intentionally separate from the
     // formal identity record above.  GAS can persist it safely even when a
@@ -22805,6 +22858,7 @@ async function collectLightPostCoverageSupplementals_(page, finalUrl, options = 
         page && page.request && typeof page.request.get === 'function';
       const fetchXml = reuseRobots && !pageDefaults
         ? (url, ms) => fetchDiscoverSubpageText(url, ms, options.executionAuth || null) : fetchTextWithPageRequest;
+      if (options.xmlDenied) return buildLightSitemapDiscoveryUnavailable_('access_denied');
       const missing = !options.executionAuth && options.xmlMissing;
       return discoverSitemapFromOrigin_(origin,
         (url, ms) => (missing && missing.get(url)) || fetchXml(url, ms),
@@ -27979,7 +28033,7 @@ async function scrapeOnce(req, res, lightBudget = null, scrapeOptions = {}) {
       const postCoverageSupplementals = await collectLightPostCoverageSupplementals_(page, finalUrl || urlToFetch, {
         lightBudget: signalsFirstLight ? lightBudget : null,
         aiPolicy:geoSignalsV1 && geoSignalsV1.trustSignals && geoSignalsV1.trustSignals.aiPolicy,
-        sourceRunId:runId, executionAuth, xmlMissing:profileContext.xmlMissing,
+        sourceRunId:runId, executionAuth, xmlMissing:profileContext.xmlMissing, xmlDenied:profileContext.xmlDenied,
         shouldCollectProductSpec: !balancedShortFastResponse,
         hasProductJsonLd: !!(geoSignalsV1 && geoSignalsV1.structuredData && geoSignalsV1.structuredData.hasProductJsonLd)
       });
@@ -31571,7 +31625,7 @@ module.exports.__lightBudgetTestHooks = {
   addDiscoverSubpageCandidate,
   discoverSubpageCandidatesLightData_,
   compactSubpageJsonLdObservation_,
-  evaluateContactDestinationPages_,
+  evaluateContactDestinationPages_, resolveContactDestinationLight_,
   extractContactSignalsFromHtml_,
   pickBestContactSignals_,
   normalizeArticleVisibleDate_,

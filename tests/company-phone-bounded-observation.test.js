@@ -336,3 +336,13 @@ if(process.env.CONTACT_ADDRESS_EVIDENCE_HTML) {
  assert.equal(liveShape.addressObservationComplete,true,'保存済みHTMLに実機の残存frame条件を重ねても既知住所を保持');
 }
 console.log('footer address positive identity and unrelated address rejection: PASS');
+
+// 電話の陰性確定で独立したフッター住所を捨てない。
+const retainedScope = JSON.parse(JSON.stringify(scope));
+Object.assign(retainedScope, {positiveAddress:false, structuredIdentity:{sourceRunId:run,entryKey:entry}});
+Object.assign(retainedScope.entry, {scope:entryScope.observationScope,legacyComplete:true,addressComplete:true,address:'東京都千代田区1-1'});
+const retained = h.pickBestContactSignals_([],retainedScope);
+assert.equal(retained.hasPhone,false);
+assert.equal(retained.address,retainedScope.entry.address);
+retainedScope.structuredIdentity.sourceRunId='other';
+assert.equal(h.pickBestContactSignals_([],retainedScope)?.address,undefined);

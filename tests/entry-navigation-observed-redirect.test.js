@@ -28,7 +28,7 @@ async function resolve(stat, response, extra={}){
  // Execute the real request construction to confirm HEAD reaches the pinned
  // HTTP transport, rather than being silently converted into GET.
  const source=fs.readFileSync(require.resolve('../index.js'),'utf8');
- const start=source.indexOf('async function requestValidatedSubpageHtmlV1_(');
+ const start=source.indexOf('function decodePublicHtmlV1_(');
  const end=source.indexOf('// Shared safe text transport',start);
  let sent;
  const http={request(options,callback){sent=options;const response={statusCode:301,headers:{location:'/index.html'},socket:{remoteAddress:'93.184.216.34'},on(){},once(event,fn){if(event==='end')queueMicrotask(fn);}};return {once(){},end(){callback(response)},destroy(){}};}};

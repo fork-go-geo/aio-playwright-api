@@ -96,3 +96,22 @@ assert.strictEqual(aboutUsPlan.selected[1].url, aboutHub.url);
 ));
 
 console.log(JSON.stringify({ pass: true, fixture: 'operator_identity_candidate_preselection_v1' }));
+
+// 同じURLに複数ラベルがあるとき、先着の汎用ラベルで正式な候補を落とさない。
+{
+ const api = require('../index.js').__lightBudgetTestHooks;
+ const origin = 'https://profile.example.test';
+ const merged = (path, next, first='詳細') => {
+   const map = new Map();
+   api.addDiscoverSubpageCandidate(map,{href:origin+path,text:first},'nav',origin);
+   api.addDiscoverSubpageCandidate(map,{href:origin+path,text:'会社概要',footerScope:true},'footer',origin);
+   const candidate=[...map.values()][0];
+   assert.equal(api.isHighConfidenceCompanyProfileCandidate_(candidate),false);
+   api.addDiscoverSubpageCandidate(map,origin+path,'htmlSitemap',origin);
+   assert.equal(candidate.label,next);
+   return candidate;
+ };
+ assert(api.isHighConfidenceCompanyProfileCandidate_(merged('/company/profile/','会社概要')));
+ merged('/company/news/','詳細');
+ merged('/company/profile/','特商法','特商法');
+}

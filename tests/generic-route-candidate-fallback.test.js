@@ -41,7 +41,9 @@ assert.strictEqual(Array.from(semanticMap.values())[0].source, 'nav');
 // formal operator record before the existing field extractor succeeds.
 const routeOnly = Array.from(emptyMap.values()).find(item => /\/company\//.test(item.url));
 assert.strictEqual(hooks.isHighConfidenceCompanyProfileCandidate_(routeOnly), false);
-assert.strictEqual(hooks.selectOperatorIdentityProbeCandidate_([routeOnly], 'corporate'), null);
+const directProbe = hooks.selectOperatorIdentityProbeCandidate_([routeOnly], 'corporate');
+assert.strictEqual(directProbe.operatorIdentityProbeTier,'generic_route_company_profile');
+assert.strictEqual(hooks.isFormalOperatorIdentityRecord_(directProbe),false);
 
 // The operator probe has an intentionally separate, one-page planning lane.
 // A direct or explicit profile route may be fetched even when generic links

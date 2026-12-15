@@ -45,3 +45,18 @@ if (process.env.CONTACT_PROBE_EVIDENCE) {
   assert.equal(replay.hasContactDestination, false, '全候補404の完了陰性を接続');
   console.log('saved contact probe evidence replay: PASS');
 }
+
+(async()=>{
+ const h=require('../index.js').__lightBudgetTestHooks;
+ for(const status of [401,403,429,404,410]){
+  let calls=0;
+  const fetchImpl=async()=>{calls++;return {ok:false,status};};
+  const res=await h.resolveContactDestinationLight_(origin,[],false,{...opts,fetchImpl});
+  const denied=[401,403,429].includes(status);
+  assert.equal(calls,denied?1:5);
+  assert.equal(res.hasContactDestination,denied?null:false);
+  const limited=await h.resolveContactDestinationLight_(origin,[],false,{...opts,fetchImpl,lightBudget:{deadlineAt:Date.now()+500,skipped:[]}});
+  assert.equal(limited.hasContactDestination,null);
+  assert.equal(calls,denied?1:5);
+ }
+})().catch(e=>{console.error(e);process.exitCode=1;});
