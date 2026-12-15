@@ -18422,7 +18422,9 @@ async function observeCoverageObservationV2Candidates_(context, urls, lightBudge
       }
       const endAt = Date.now() + timeout;
       candidate = await context.newPage();
-      const response = await candidate.goto(url, { waitUntil: 'domcontentloaded', timeout });
+      // 応答とDOM完了を分離し、拒否やエラーは本文の描画を待たず確定する。
+      const splitNavigation = typeof candidate.waitForLoadState === 'function';
+      const response = await candidate.goto(url, { waitUntil: splitNavigation ? 'commit' : 'domcontentloaded', timeout });
       const status = response && typeof response.status === 'function' ? response.status() : null;
       if (!(status >= 200 && status < 300) || status === 204 || status === 205 ||
           (typeof response.url === 'function' && new URL(response.url()).origin !== new URL(url).origin)) {
@@ -18433,6 +18435,13 @@ async function observeCoverageObservationV2Candidates_(context, urls, lightBudge
         // 本文量は遅延差し込みを待つ。導線だけの候補は必要な肯定根拠が揃えば待機を省く。
         const sameOrigin = () => typeof candidate.url !== 'function' || new URL(candidate.url()).origin === new URL(url).origin;
         if (!sameOrigin()) throw new Error('redirect_origin_mismatch');
+        if (splitNavigation) {
+          // 同じ文書の描画だけに最大3秒の猶予。再アクセスせず、全体の予約時間は維持する。
+          const domMs = Math.min(endAt + 3000 - Date.now(), getLightBudgetRemainingMs_(lightBudget,LIGHT_CORE_RESPONSE_RESERVE_MS));
+          if (domMs < 1 || lightBudget?.currentAttempt?.controller?.signal?.aborted) throw new Error('dom_timeout');
+          await candidate.waitForLoadState('domcontentloaded',{timeout:domMs});
+          if (!sameOrigin() || candidate.url() !== response.url()) throw new Error('document_changed');
+        }
         if (!roles.service && (roles.faq || roles.breadcrumb)) {
           const early = await readCoverageObservationV2Page_(candidate);
           if (isCoverageObservationV2CompletePage_(early) && sameOrigin() &&
