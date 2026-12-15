@@ -56,3 +56,19 @@ for(const html of [
  profileBlock.replace('</div>','<p>別合同会社<br>〒100-0001<br>東京都千代田区架空4-5</p></div>'),
  profileBlock.replace('架空合同会社 部門名','<a href="/company">架空合同会社 部門名</a>')
 ]) assert.equal(parseProfile(html).hasOperatorInfo,false,html);
+
+// 同一の会社概要リスト内に限定し、本社と他拠点を連結しない。
+const nameItem='<li><p>会社名</p><div><p>株式会社 架空運営</p></div></li>';
+const officeItem='<li><p>会社所在地</p><div><div><p>東京本社</p><p>〒100-0001 東京都千代田区千代田1-1</p></div><div><p>大阪支社</p><p>大阪府大阪市中央区1-1</p></div></div></li>';
+const grouped='<ul>'+nameItem+officeItem+'</ul>';
+assert.strictEqual(parseProfile(grouped).address,'〒100-0001 東京都千代田区千代田1-1');
+for(const invalid of [grouped+grouped,'<nav>'+grouped+'</nav>',grouped.replace('東京本社','導入事例'),grouped.replace('</li><li>','</li></ul><ul><li>'),grouped.replace('<p>東京本社','<p hidden>東京本社')]){
+ assert.strictEqual(parseProfile(invalid).hasOperatorInfo,false);
+}
+const seller='<p><strong>販売事業者名</strong><br>株式会社架空</p><p><strong>販売事業者所在地</strong><br>東京都千代田区千代田1-1</p>';
+const legalPage=body=>hooks.extractLegalOperatorInfoFromHtml_('<title>特定商取引法に基づく表記</title>'+body,'https://fixture.invalid/trade/');
+assert.strictEqual(legalPage(seller).address,'東京都千代田区千代田1-1');
+assert.strictEqual(legalPage(seller).hasOperatorInfo,false);
+for(const invalid of [seller+seller,seller.replace('</p><p>','</p><p>他社</p><p>'),'<footer>'+seller+'</footer>']){
+ assert.strictEqual(legalPage(invalid).hasAddress,false);
+}

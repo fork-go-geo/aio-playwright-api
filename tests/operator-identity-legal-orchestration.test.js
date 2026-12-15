@@ -26,4 +26,15 @@ const htmls={positive:'<main><h1>特定商取引法に基づく表記</h1><dl><d
  else if(state==='negative'){assert.equal(info.hasOperatorInfo,false);assert.equal(info.provenance.scope,'legal_operator_page');assert.equal(info.authority,'cloud_run_geoSignalsV1_trustSignals_operator_identity_v1');assert.equal(obs.signalState,'false');assert.equal(obs.scopeComplete,true);}
  else{assert.notEqual(info?.hasOperatorInfo,true);assert.equal(obs.scopeComplete,false);assert.notEqual(info?.provenance?.scope,'legal_operator_page');}
  results.push({scenario:route+'_'+state,entry,run,siteMode:'ec',calls,expected:state==='positive'?'confirmed':state==='negative'?'improvement':'spec:no_data',signals});
+}
+// 電話のない同一オリジンの法定表示。別entryやリダイレクトから転用しない。
+for(const variant of ['same','mismatch','redirect']){
+ const url=entry+'legal/',cs=[{url,label:'特定商取引法に基づく表記',sources:['nav','footer'],score:100}];
+ const signals={},plan=h.buildOperatorIdentityProbeSelectionPlan_(cs,'ec',2);
+ const body='<main><h1>特定商取引法に基づく表記</h1><p><strong>販売事業者名</strong><br>株式会社架空</p><p><strong>販売事業者所在地</strong><br>東京都千代田区千代田1-1</p></main>';
+ await runtime.exports.runFixture({candidates:[],totalCandidates:0,sourceSummary:{},errors:[],operatorIdentityCandidates:cs,operatorIdentityAuditCandidates:cs,operatorIdentitySelectionPlan:plan},
+  async(urls,opts)=>({pages:urls.map(u=>h.parseSubpageJsonLdLightHtml(u,variant==='redirect'?entry+'other/':u,200,body,'ec',opts))}),
+  signals,entry,{siteMode:'ec',maxObserve:5,sourceRunId:run,entryKey:variant==='mismatch'?entry+'other/':entry});
+ assert.equal(signals.trustSignals.hasAddress===true,variant==='same',variant);
+ assert.notEqual(signals.trustSignals.operatorIdentityInfo?.hasOperatorInfo,true);
 }if(process.env.OPERATOR_LEGAL_MATRIX_OUTPUT)fs.writeFileSync(process.env.OPERATOR_LEGAL_MATRIX_OUTPUT,JSON.stringify(results,null,2));console.log('legal producer scenarios',results.length);})().catch(e=>{console.error(e);process.exitCode=1});

@@ -4536,6 +4536,52 @@ function extractLegalOperatorInfoFromHtml_(html, sourceUrl, meta = {}) {
         }
       }
     }
+    // 同じ一覧の会社名と所在地だけを対にする。関連会社や別の項目からは補わない。
+    if (sourceType === 'company_profile' && !labelledAddress.value) {
+      const pairs = [];
+      const excluded = 'nav,header,footer,aside,[role="navigation"],[hidden],[aria-hidden="true"],a,button';
+      $('ul,ol').each((_, list) => {
+        const group = $(list);
+        if (group.closest(excluded).length) return;
+        const headings = group.children('li').children('p:first-child');
+        const names = headings.filter((_, el) => /^(会社名|商号)$/.test($(el).text().trim()));
+        const locations = headings.filter((_, el) => $(el).text().trim() === '会社所在地');
+        if (names.length !== 1 || locations.length !== 1 || names.add(locations).is(excluded) || names.add(locations).find(excluded).length) return;
+        const name = names.next('div').children('p').first();
+        const value = normalizeSubpageJsonLdText(name.text());
+        if (name.closest(excluded).length || name.find(excluded).length || !/^(株式会社|合同会社|有限会社).{1,70}$/.test(value) ||
+            (value.match(/株式会社|合同会社|有限会社/g) || []).length !== 1) return;
+        const offices = locations.next('div').find('p').filter((_, el) => {
+          const field = $(el);
+          return field.closest('ul,ol')[0] === list && !field.closest(excluded).length &&
+            !field.find(excluded).length && /^[一-龥]{0,5}本社$/.test(field.text().trim());
+        });
+        // 複数本社の先頭を所在地の一例として使い、他拠点の住所とは連結しない。
+        const row = offices.first().next('p');
+        const address = normalizeSubpageJsonLdText(row.text());
+        if (!row.closest(excluded).length && !row.find(excluded).length && /^〒\s*\d{3}-\d{4}\s*/.test(address) &&
+            hasJapaneseAddressEvidence(address)) pairs.push({value, address, label:offices.first().text().trim()});
+      });
+      if (pairs.length === 1 && (!operator.value || operator.value === pairs[0].value)) {
+        operator.value = pairs[0].value; operator.label = '会社名';
+        labelledAddress.value = pairs[0].address; labelledAddress.label = pairs[0].label;
+      }
+    }
+    // 特商法の販売事業者欄では、同じ段落内で改行された所在地のみを補う。
+    if (sourceType === 'legal' && operator.label === '事業者名' && !labelledAddress.value) {
+      const fields = $('p > strong:first-child').filter((_, el) => $(el).text().trim() === '販売事業者所在地');
+      const previous = fields.parent().prev('p');
+      if (fields.length === 1 && fields.next('br').length && !fields.closest('nav,footer,header,aside,[hidden],[aria-hidden="true"]').length &&
+          !previous.is('[hidden],[aria-hidden="true"]') && !previous.find('a,button,[hidden],[aria-hidden="true"]').length &&
+          previous.children('strong').first().text().trim() === '販売事業者名' &&
+          normalizeSubpageJsonLdText(previous.text().replace('販売事業者名','')) === operator.value) {
+        const node = fields.next('br')[0].nextSibling;
+        const address = node && node.type === 'text' && normalizeSubpageJsonLdText(node.data);
+        if (address && hasJapaneseAddressEvidence(address)) {
+          labelledAddress.value = address; labelledAddress.label = '販売事業者所在地';
+        }
+      }
+    }
     // A company-profile heading may label a single name/postal-address block
     // instead of individual table cells. Keep both fields in that same block;
     // navigation, multiple entities and bare address prose remain ineligible.
@@ -14503,6 +14549,27 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
         : {};
       geoSignalsV1.trustSignals.operatorIdentityInfo = operatorIdentityInfo;
       geoSignalsV1.trustSignals.operatorIdentityProbe = operatorIdentityProbe;
+      // 同一診断で取得した販売事業者所在地は、電話未確認でも所在地単独の根拠。
+      // 運営主体の認定、電話、既存の住所や矛盾する観測には触れない。
+      const seller = operatorIdentityInfo, trust = geoSignalsV1.trustSignals;
+      if (seller.sourceType === 'legal' && seller.hasOperatorInfo === false && seller.observed === true &&
+          seller.observationComplete === true && seller.conflict !== true && seller.companyName && seller.address &&
+          seller.hasCompanyName && seller.hasAddress && seller.evidenceLabels?.includes('販売事業者所在地') &&
+          seller.provenance?.source === 'bounded_legal_operator_probe' && seller.provenance.relation === 'same_origin_legal_operator_candidate' &&
+          seller.sourceUrl === seller.provenance.candidateSourceUrl && seller.sourceUrl === selectedOperatorIdentityCandidate?.url &&
+          operatorIdentityProbe?.landingProbeResult === 'fetched' && operatorIdentityProbe.landingProbeUrl === seller.sourceUrl &&
+          opts.sourceRunId && opts.entryKey === normalized.topUrl && !trust.address && trust.hasAddress !== true &&
+          !operatorIdentityObservations.some(page => operatorIdentityFieldsConflict_(page?.operatorIdentityInfo, seller))) {
+        try {
+          const source = new URL(seller.sourceUrl);
+          if (source.protocol === 'https:' && source.origin === new URL(opts.entryKey).origin && !source.username && !source.password) {
+            trust.address = seller.address;
+            trust.hasAddress = true;
+            trust.addressObserved = true;
+            trust.addressSource = 'bounded_legal_operator_probe';
+          }
+        } catch (_) { /* 不正なURLを採用しない */ }
+      }
     }
     if (operatorIdentityProbe.attempted === true && geoSignalsV1.trustSignals) {
       geoSignalsV1.trustSignals.operatorIdentityProbe = operatorIdentityProbe;
