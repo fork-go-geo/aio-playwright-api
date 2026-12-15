@@ -3395,6 +3395,14 @@ function isExplicitCompanyProfileLabelV1_(label) {
 
 // Evaluate the existing high-confidence predicate once so the bounded audit
 // below can report its inputs without creating a second selection contract.
+function isOrganizationOverviewLink_(label, path) {
+  // 組織の直下にある概要ページだけを対象とし、事業・商品等の説明は除く。
+  const text = normalizeSubpageJsonLdText(label).replace(/\s+/g, '');
+  return /^(?:概要|.{1,40}の概要)$/.test(text) &&
+    !/事業|商品|製品|サービス|制度|活動|募集|採用|施設|店舗|部門|イベント|プロジェクト|計画|沿革|ニュース|セミナー|保険|年金/.test(text) &&
+    /^\/(?:company|corporate|about(?:us)?|profile|company-info)(?:\/(?:summary|outline|overview|profile|index))?(?:\.html?)?\/?$/i.test(path);
+}
+
 function evaluateHighConfidenceCompanyProfileCandidate_(candidate) {
   const url = String(candidate && (candidate.finalUrl || candidate.url || candidate.href || '') || '');
   const label = normalizeSubpageJsonLdText(candidate && (candidate.label || candidate.text || candidate.ariaLabel || candidate.title) || '');
@@ -3475,7 +3483,7 @@ function isHighConfidenceCompanyProfileCandidate_(candidate) {
 // or legal link in their rendered global navigation.  That link is only a
 // bounded discovery hint.  The fetched page must still pass the existing
 // labelled-field extractor before it can create any formal identity record.
-function evaluateBoundedOperatorIdentityProbeCandidate_(candidate) {
+function evaluateBoundedOperatorIdentityProbeCandidate_(candidate, siteMode) {
   const strict = evaluateHighConfidenceCompanyProfileCandidate_(candidate);
   if (candidate && candidate.unconfirmedFooterProfileCandidate === true) {
     let eligible = false;
@@ -3528,12 +3536,12 @@ function evaluateBoundedOperatorIdentityProbeCandidate_(candidate) {
       allowExplicitExternalCompanyRedirect: true
     });
   }
-  if (sameOriginHumanCandidate && explicitCompanyOrOperatorLabel) {
+  if (sameOriginHumanCandidate && (explicitCompanyOrOperatorLabel || (siteMode === 'corporate' && isOrganizationOverviewLink_(strict.label, strict.path)))) {
     return Object.assign({}, strict, {
       probeEligible: true,
       probeTier: 'human_labeled_company_profile',
       probeSourceType: 'company_profile',
-      allowExplicitExternalCompanyRedirect: true
+      allowExplicitExternalCompanyRedirect: explicitCompanyOrOperatorLabel
     });
   }
   if (sameOriginHumanCandidate && explicitLegalLink) {
@@ -3746,7 +3754,7 @@ function buildOperatorIdentityCandidateAuditV1_(candidates, siteMode, selectedCa
     });
     const selectionDisposition = selectedForProbe ? 'selected_primary'
       : (selectedForFallback ? 'selected_fallback'
-        : (evaluateBoundedOperatorIdentityProbeCandidate_(candidate).probeEligible !== true ? 'ineligible'
+        : (evaluateBoundedOperatorIdentityProbeCandidate_(candidate, siteMode).probeEligible !== true ? 'ineligible'
           : (priorityLane ? 'ranked_below_probe_limit' : 'priority_lane_not_retained')));
     return {
       candidateKey: key,
@@ -3770,9 +3778,9 @@ function buildOperatorIdentityCandidateAuditV1_(candidates, siteMode, selectedCa
       semanticHubCorroborated: evaluation.semanticHubCorroborated === true,
       independentCorroborationSatisfied: evaluation.independentCorroborationSatisfied === true,
       highConfidenceEligible: evaluation.highConfidenceEligible === true,
-      boundedProbeEligible: evaluateBoundedOperatorIdentityProbeCandidate_(candidate).probeEligible === true,
-      probeTier: evaluateBoundedOperatorIdentityProbeCandidate_(candidate).probeTier,
-      probeSourceType: evaluateBoundedOperatorIdentityProbeCandidate_(candidate).probeSourceType,
+      boundedProbeEligible: evaluateBoundedOperatorIdentityProbeCandidate_(candidate, siteMode).probeEligible === true,
+      probeTier: evaluateBoundedOperatorIdentityProbeCandidate_(candidate, siteMode).probeTier,
+      probeSourceType: evaluateBoundedOperatorIdentityProbeCandidate_(candidate, siteMode).probeSourceType,
       score: Number(candidate && candidate.score || 0),
       rejectionReasons: evaluation.rejectionReasons.slice(0, 5),
       priorityLane,
@@ -12218,18 +12226,20 @@ function isCorroboratedCorporateSameOriginCompanyProfileRelationV1_(candidate, o
   } catch (_) { return false; }
   const witnesses = Array.isArray(candidate.operatorIdentityNavigationWitnesses)
     ? candidate.operatorIdentityNavigationWitnesses : [];
+  const overview = corporate && !!normalizeSubpageJsonLdText(identity.address) &&
+    isOrganizationOverviewLink_(candidate.label, candidatePath);
   const isCompanyWitness = witness => witness &&
     // The destination path is only a routing hint. A human-facing link must
     // itself state a company-profile context; otherwise any /company/* URL
     // would become relation evidence through an unrelated nav/footer label.
-    (isOrganizationInformationContext_('', String(witness.label || '')) || isExplicitCompanyProfileLabelV1_(witness.label || '')) &&
+    (isOrganizationInformationContext_('', String(witness.label || '')) || (overview && isOrganizationOverviewLink_(witness.label, candidatePath)) || isExplicitCompanyProfileLabelV1_(witness.label || '')) &&
     !/(?:加盟店|フランチャイズ|franchise|代理店|agency|dealer|\bfc|ＦＣ)/i.test(String(witness.label || ''));
   const navWitness = witnesses.some(witness => isCompanyWitness(witness) && witness.source === 'nav' &&
     witness.navigationScope === true && witness.footerScope !== true);
   const footerWitness = witnesses.some(witness => isCompanyWitness(witness) && witness.source === 'footer' &&
     witness.footerScope === true && witness.navigationScope !== true);
   const navOnlyExplicitCompanyProfile = navWitness &&
-    isExplicitCompanyProfileLabelV1_(candidate.label || candidate.operatorRelationLabel || candidate.operatorRelationAnchorLabel || '') &&
+    (overview || isExplicitCompanyProfileLabelV1_(candidate.label || candidate.operatorRelationLabel || candidate.operatorRelationAnchorLabel || '')) &&
     isCompanyProfileRouteV1_(candidatePath) &&
     !!normalizeSubpageJsonLdText(identity.address || '');
   if (!corporate) {
@@ -12763,7 +12773,7 @@ function buildOperatorIdentityProbeSelectionPlan_(candidates, siteMode, maxCandi
   plan.auditCandidates = evaluationInput.map(item => item.candidate);
   plan.eligibilityEvaluationCount = evaluationInput.length;
   const evaluated = evaluationInput
-    .map(item => ({ candidate: item.candidate, evaluation: evaluateBoundedOperatorIdentityProbeCandidate_(item.candidate) }))
+    .map(item => ({ candidate: item.candidate, evaluation: evaluateBoundedOperatorIdentityProbeCandidate_(item.candidate, mode) }))
     .filter(item => item.evaluation.probeEligible === true);
   plan.eligibleCandidateCount = evaluated.length;
   const rank = item => {

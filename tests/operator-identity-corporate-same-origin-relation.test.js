@@ -260,3 +260,30 @@ assert.equal(rootEvidence(rootCandidate,identity(),rootContext,'invalid'), null)
 console.log('root current-run relation boundary PASS');
 
 assert.ok(rootEvidence({...rootCandidate,operatorIdentityNavigationWitnesses:rootCandidate.operatorIdentityNavigationWitnesses.map(w=>w.source==='footer'?{...w,navigationScope:true}:w)}),'separate top nav plus footer-contained nav is independent');
+
+const summaryUrl = entryOrigin + '/company/summary/';
+const summary = hooks.parseSubpageJsonLdLightHtml(summaryUrl, summaryUrl, 200,
+  '<dl><dt>名称</dt><dd>一般社団法人 ＮＴＴグループ共済会</dd><dt>所在地</dt><dd>〒108-0023<br>東京都港区芝浦3丁目4番1号</dd></dl>', 'corporate', {}).operatorIdentityInfo;
+assert.equal(summary.companyName, '一般社団法人 ＮＴＴグループ共済会');
+function overviewCandidate(label, url = summaryUrl) {
+  return candidate({label, url, operatorIdentityNavigationWitnesses: candidate().operatorIdentityNavigationWitnesses.map(w => ({...w, label}))});
+}
+const selected = c => hooks.selectOperatorIdentityProbeCandidates_([c], 'corporate', 2).length;
+for (const label of ['共済会の概要', '協会の概要', '財団の概要', '概要']) {
+  const c = overviewCandidate(label);
+  assert.equal(selected(c), 1);
+  assert.ok(evidenceFor(c, summary));
+  assert.equal(evidenceFor(c, {...summary, address:'', hasAddress:false}), null);
+  assert.equal(evidenceFor(c, summary, {page:{ok:false}}), null);
+}
+for (const label of ['事業概要','事業の概要','商品概要','サービスの概要','制度の概要','概要ニュース']) {
+  assert.equal(selected(overviewCandidate(label)), 0, label);
+}
+for (const path of ['/company/news/', '/company/product/', '/service/', '/company/group/sub/']) {
+  assert.equal(selected(overviewCandidate('概要', entryOrigin + path)), 0, path);
+}
+const savedLink = {...overviewCandidate('共済会の概要'), sources:['nav','footer','sitemap'], score:100};
+assert.equal(selected(savedLink), 1);
+for (const mode of ['ec','media','saas','shop_facility','generic']) {
+  assert.equal(hooks.selectOperatorIdentityProbeCandidates_([savedLink], mode, 2).length, 0);
+}
