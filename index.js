@@ -5504,6 +5504,52 @@ function inlineBreadcrumbFormat_(nodes) {
   return null;
 }
 
+// 個人情報窓口は補足根拠。代表番号、一般問い合わせ導線、事業者の同一性には昇格させない。
+const privacyHeadingV1 = /個人情報(?:の|保護|に関する)|プライバシー|privacy\s*(?:policy|notice|statement)|data protection/i;
+function policyContactUrlV1_(candidate, entryUrl) {
+  try {
+    if (!candidate || !candidate.href) return null;
+    const entry = new URL(entryUrl);
+    const url = new URL(candidate.href, entry);
+    if (!/^https?:$/.test(url.protocol) || url.origin !== entry.origin || url.username || url.password ||
+        url.search || url.pathname === entry.pathname || /\.pdf$/i.test(url.pathname)) return null;
+    if (!privacyHeadingV1.test(candidate.text || '') && !/\/(?:privacy(?:[-_]?policy)?|policy)(?:\/|\.html?$|$)/i.test(url.pathname)) return null;
+    url.hash = '';
+    return url.href;
+  } catch (_) { return null; }
+}
+
+function extractPolicyContactV1_($, url) {
+  if (!privacyHeadingV1.test($('title,h1,h2').text())) return null;
+  const body = $('body').clone();
+  body.find('script,style,template,noscript,footer,header,nav,aside,[hidden],[aria-hidden="true"],[role="contentinfo"],[style*="display:none" i]').remove();
+  body.find('br,p,div,li,tr,dt,dd,th,td,section,article,h2,h3,h4').append('\n');
+  const lines = body.text().normalize('NFKC').replace(/[‐‑–—−]/g,'-').split(/\n+/).map(s=>s.trim()).filter(Boolean);
+  for (let i=0; i<lines.length; i++) {
+    const context = lines.slice(Math.max(0,i-8),i+1).join(' ').slice(-400);
+    if (!/(?:問(?:い)?合(?:わ)?せ|相談窓口|苦情|個人情報保護窓口|contact|privacy officer)/i.test(context) ||
+        /パスワード|password|ログイン/i.test(context)) continue;
+    const match = lines[i].match(/^(?:[■●・(]\s*)?(?:TEL(?:EPHONE)?|電話(?:番号)?|PHONE)\)?[.:\s]*(0\d[\d() -]{7,16}\d)(?!\d)/i);
+    if (!match) continue;
+    const digits = match[1].replace(/\D/g,'');
+    if (/^0\d{9,10}$/.test(digits)) return { scope:'privacy_contact', sourceUrl:url, telephone:digits };
+  }
+  return null;
+}
+
+async function observePolicyContactV1_(entryUrl, candidate, pages, siteMode, lightBudget) {
+  const url = policyContactUrlV1_(candidate, entryUrl);
+  if (!url) return null;
+  const existing = pages.find(p => p && (p.url === url || p.finalUrl === url));
+  const timeoutMs = lightBudget ? Math.min(1500, getLightBudgetRemainingMs_(lightBudget, LIGHT_CORE_RESERVE_MS)) : 1500;
+  if (!existing && !(timeoutMs >= 750)) return null;
+  const page = existing || await fetchSubpageHtmlLightOnce_(url, {
+    siteMode, timeoutMs, signal: lightBudget && lightBudget.currentAttempt && lightBudget.currentAttempt.controller?.signal
+  });
+  if (!page || !page.ok || !page.policyContactV1 || new URL(page.finalUrl).origin !== new URL(entryUrl).origin) return null;
+  return page.policyContactV1;
+}
+
 function parseSubpageJsonLdLightHtml(url, finalUrl, status, html, siteMode, opts = {}) {
   const $ = cheerio.load(String(html || ''));
   const title = normalizeSubpageJsonLdText($('title').first().text()).slice(0, 180);
@@ -5755,6 +5801,7 @@ function parseSubpageJsonLdLightHtml(url, finalUrl, status, html, siteMode, opts
     sampledText,
     legalOperatorInfo,
     operatorIdentityInfo,
+    policyContactV1: status === 200 ? extractPolicyContactV1_($, finalUrl || url) : null,
     ...(operatorPolicyObservationV1 ? { operatorPolicyObservationV1 } : {}),
     externalCompanyProfileDetailLinks: companyProfileDetailLinks,
     companyProfileDetailLinks,
@@ -8446,6 +8493,8 @@ async function discoverSubpageCandidatesLightData_(topUrl, origin, limit, opts =
   emitRoleRepresentativeCandidatesAudit_(origin, roleRepresentativeCandidates);
   return {
     candidates: allCandidates.slice(0, normalizedLimit),
+    privacyCandidate: allCandidates.find(c => privacyHeadingV1.test(c.label) &&
+      policyContactUrlV1_({href:c.url,text:c.label}, topUrl)),
     roleRepresentativeCandidates,
     operatorIdentityCandidates: operatorIdentitySelectionPlan.selected,
     operatorIdentitySelectionPlan,
@@ -14497,6 +14546,14 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
     if (positiveContactSignals) contactObservationAudit.pickerReason = 'positive_page_phone';
     geoSignalsV1.trustSignals = geoSignalsV1.trustSignals || {};
     geoSignalsV1.trustSignals.contactObservationAuditV1 = contactObservationAudit;
+    if (!effectiveStaticCandidateSubpageObservation) {
+      const trust = geoSignalsV1.trustSignals;
+      const candidate = discovered.privacyCandidate;
+      const link = candidate ? {href:candidate.url,text:candidate.label}
+        : trust.privacyLinkSource === 'dom' ? trust.privacyLinkSample : null;
+      const policy = await observePolicyContactV1_(normalized.topUrl, link, htmlPages, siteMode, lightBudget).catch(() => null);
+      if (policy) trust.policyContactV1 = policy;
+    }
     if (contactSignals) {
       geoSignalsV1.trustSignals = geoSignalsV1.trustSignals && typeof geoSignalsV1.trustSignals === 'object'
         ? geoSignalsV1.trustSignals
@@ -31374,6 +31431,7 @@ module.exports.__lightBudgetTestHooks = {
   buildArticleSignalsFromJsonLdAndMeta_,
   buildFreshnessOperationSignalsFromArticleSignals_,
   extractArticleVisibleDateCandidatesFromCheerio_,
+  policyContactUrlV1_, observePolicyContactV1_,
   parseSubpageJsonLdLightHtml,
   extractOperatorIdentityInfoFromHtml_,
   extractLegalOperatorInfoFromHtml_,
