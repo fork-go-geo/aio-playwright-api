@@ -173,6 +173,15 @@ if(process.env.CONTACT_DOM_BROWSER === '1') (async()=>{
  }
  await page.setContent('<h1>本文枠</h1>'+hiddenFrame);
  assert.equal((await page.evaluate(readDom)).nonRenderedFrameCount,0);
+ const nested=legacy.replace('<h1>サイト案内</h1>','<h2>サイト案内</h2><h3>製品一覧</h3>');
+ await page.setContent(nested+hiddenFrame+pixel);
+ d=await page.evaluate(readDom);
+ assert.equal(d.nonRenderedFrameCount,2);
+ assert.equal(d.observationHtml.includes('<h1'),false);
+ for(const partial of [nested.replace('<h3>','<h3 hidden>'),nested.replace('id="contents"','id="footer"'),nested.replace('<h2>','<h2 hidden>')]){
+   await page.setContent(partial+pixel);
+   assert.equal((await page.evaluate(readDom)).nonRenderedFrameCount,0);
+ }
  console.log('current entry non-content DOM boundary: PASS');
  } finally {await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

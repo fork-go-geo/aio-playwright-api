@@ -14777,11 +14777,17 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
           const hasMain = !!document.querySelector('main,[role="main"]');
           const substantialBody = frames.length && String(document.body?.innerText || '').trim().length >= 300;
           // mainのない従来型HTMLでは、可視見出しを含む独立した本文が必要。
-          const independentBody = substantialBody && Array.from(document.querySelectorAll('h1')).some(h => {
+          const visibleHeading = h => !h.closest('header,footer,aside,nav,[hidden],[aria-hidden="true"]') &&
+            h.getClientRects().length && getComputedStyle(h).visibility === 'visible' && h.innerText.trim();
+          const independentBody = substantialBody && Array.from(document.querySelectorAll('h1,h2')).some(h => {
             const section = h.closest('article,#contents,#content,#main');
-            return section && !section.closest('header,footer,aside,nav,[hidden],[aria-hidden="true"]') &&
-              h.getClientRects().length && getComputedStyle(h).visibility === 'visible' && h.innerText.trim() &&
-              section.innerText.trim().length >= 300;
+            if (!section || !visibleHeading(h) || section.innerText.trim().length < 300) return false;
+            if (h.tagName === 'H1') return true;
+            // H1のない旧来の本文は同じ領域内の可視の見出し階層で確認する。
+            // 連絡先の観測範囲だけに使い、H1の有無は変えない。
+            return section.matches('#contents,#content,#main') && !document.querySelector('h1') &&
+              Array.from(section.querySelectorAll('h3')).some(sub => visibleHeading(sub) &&
+                sub.closest('article,#contents,#content,#main') === section && (h.compareDocumentPosition(sub) & Node.DOCUMENT_POSITION_FOLLOWING));
           });
           frames.forEach((frame, index) => {
             if (!substantialBody || !copies[index] || frame.hasAttribute('srcdoc')) return;
