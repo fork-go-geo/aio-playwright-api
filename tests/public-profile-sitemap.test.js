@@ -51,5 +51,14 @@ h.mock(async url=>(requests.push(url),{ok:url===origin+'/sitemap/',status:url===
  assert.equal(breadcrumb,true);
  const rows=h.collectReusableBreadcrumbObservationV2Rows_({subpageSignals:{pages:[{url:origin+path,hasBreadcrumbUi:breadcrumb}]}},origin+'/');
  assert.equal(rows[0]?.breadcrumbUi,true);
+ for(const code of [200,403,429,404]){
+  const calls=[];
+  h.mock(async url=>(calls.push(url),{ok:code===200,status:code,url,headers:{get:()=> 'text/html'},text:async()=>map}));
+  const entryLink={href:origin+'/#sitemap',text:'サイトマップ'};
+  const signal=await h.collectHtmlSitemapCoverageSignalV1_(origin+'/',{evaluate:async()=>[entryLink,entryLink]});
+  assert.equal(calls[0],origin+'/');
+  assert.equal(calls.length,code===404?9:1);
+  assert.equal(signal.hasHtmlSitemap,code===200?true:code===404?false:null);
+ }
  console.log('PASS',info.companyName,info.address,result.result,rows[0].url);
 })().catch(e=>{console.error(e);process.exitCode=1;});

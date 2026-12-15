@@ -17615,7 +17615,7 @@ function buildHtmlSitemapCoverageSignalV1_(origin, observations = [], options = 
       : { valid:false, reason:null, linkCount:0, hasSitemapIdentity:false };
     const status = validation.valid ? 'found'
       : ((httpStatus === 404 || httpStatus === 410) ? 'not_found'
-        : ((httpStatus === 401 || httpStatus === 403) ? 'access_denied'
+        : ((httpStatus === 401 || httpStatus === 403 || httpStatus === 429) ? 'access_denied'
           : (timeout ? 'timeout'
             : (serverError ? `http_${httpStatus}`
               : (fetchError ? 'fetch_error'
@@ -17686,9 +17686,15 @@ async function collectHtmlSitemapCoverageSignalV1_(pageUrl, page, timeoutMs = 45
     } finally { if (timer) clearTimeout(timer); }
   };
   // 公開リンクのある標準パスを優先。確認できたら他の推測パスへ送信しない。
-  const first = standard.find(url => linkedUrls.includes(url));
+  // 入口自身のサイトマップ節も、明示リンクと従来のHTML検証が揃えば推測先より優先。
+  const first = standard.find(url => linkedUrls.includes(url)) ||
+    (linkedUrls.includes(origin+'/') && linked.some(item =>
+      normalizeHtmlSitemapUrlV1_(origin,item.href) === origin+'/' &&
+      /^(?:サイト\s*マップ|site[ -]?map)$/i.test(String(item.text || item.aria || '').trim()))
+      ? origin+'/' : null);
   const observations = first ? [await fetchOne(first)] : [];
-  if (!first || !buildHtmlSitemapCoverageSignalV1_(origin, observations).hasHtmlSitemap) {
+  const denied = first && [401,403,429].includes(observations[0].status);
+  if (!denied && (!first || !buildHtmlSitemapCoverageSignalV1_(origin, observations).hasHtmlSitemap)) {
     observations.push(...await Promise.all(urls.filter(url => url !== first).map(fetchOne)));
   }
   const result = buildHtmlSitemapCoverageSignalV1_(origin, observations, { pageLinkCandidateCount:linkedUrls.length });
