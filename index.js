@@ -17619,9 +17619,17 @@ async function collectAiPolicyTrustSignalV1_(pageUrl, timeoutMs = 1500, executio
   if (!origin || typeof fetch !== 'function') {
     return buildAiPolicyTrustSignalV1_('', {});
   }
+  // 3件が共有する期限。公開light診断だけ、後続処理の予約を残せる範囲で待つ。
+  const budget = identity.lightBudget;
+  const available = budget ? getLightBudgetRemainingMs_(budget, LIGHT_CORE_RESPONSE_RESERVE_MS) : timeoutMs;
+  const limit = budget && !executionAuth ? Math.max(timeoutMs, 4000) : timeoutMs;
+  const deadline = Date.now() + Math.min(limit, available);
   const fetchText = async (url) => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0 || budget?.currentAttempt?.controller?.signal?.aborted)
+      return {ok:false,status:null,errorMessage:'policy_budget_timeout'};
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    const timer = controller ? setTimeout(() => controller.abort(), remaining) : null;
     try {
       const response = await fetchPublicSiteTextV1_(url, {
         method: 'GET',
@@ -28271,7 +28279,7 @@ async function scrapeOnce(req, res, lightBudget = null, scrapeOptions = {}) {
         retryAttempted: Number(scrapeOptions && scrapeOptions.attemptIndex || 1) > 1,
         retrySucceeded: Number(scrapeOptions && scrapeOptions.attemptIndex || 1) > 1
       });
-      attachAiPolicyTrustSignalToGeoSignalsV1_(geoSignalsV1, await collectAiPolicyTrustSignalV1_(finalUrl || urlToFetch, 1500, executionAuth, { sourceRunId:runId }));
+      attachAiPolicyTrustSignalToGeoSignalsV1_(geoSignalsV1, await collectAiPolicyTrustSignalV1_(finalUrl || urlToFetch, 1500, executionAuth, { sourceRunId:runId, lightBudget:signalsFirstLight ? lightBudget : null }));
       // attachCoverageSignalsToGeoSignalsLight_ rebuilds coverageSignals below.
       // Retain this completed Cloud Run observation and re-attach it afterwards
       // so both the coverage and coverageSignals authority paths survive.
