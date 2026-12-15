@@ -59,3 +59,12 @@ assert.strictEqual(invalid.llmsTxt.status, 'invalid_content');
 assert.strictEqual(invalid.llmsTxt.hasValidContent, false);
 
 console.log('ai-policy-authority-observation: PASS');
+
+// 見出しだけの200を有効な宣言や不存在として扱わない。
+for (const text of ['\uFEFF# サービス案内\r\n\r\n','# タイトル\n本文あり','<html>エラー</html>']) {
+ const policy=buildAiPolicyTrustSignalV1_('https://fixture.invalid',complete({llmsTxt:response(200,text)}));
+ assert.equal(policy.llmsTxt.status,'invalid_content');
+ assert.equal(policy.llmsTxt.contentIssue,text.startsWith('\uFEFF')?'heading_only':undefined);
+ assert.equal(policy.hasAiPolicyDeclaration,false);
+ assert.equal(JSON.stringify(policy).includes('サービス案内'),false);
+}

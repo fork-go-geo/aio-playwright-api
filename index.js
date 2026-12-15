@@ -17572,6 +17572,9 @@ function buildAiPolicyTrustSignalV1_(origin, observations = {}) {
       httpStatus,
       status,
       hasValidContent,
+      // 本文は出力せず、通信失敗と見出しのみのファイルを区別する。採点条件は維持。
+      ...(status === 'invalid_content' && !isHtml && /^#[ \t]+\S[^\r\n]*$/.test(text.trim())
+        ? {contentIssue:'heading_only'} : {}),
       fetchError,
       timeout,
       serverError,
