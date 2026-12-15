@@ -156,6 +156,23 @@ if(process.env.CONTACT_DOM_BROWSER === '1') (async()=>{
  d=await page.evaluate(readDom);assert.equal(d.nonRenderedFrameCount,0);
  await page.setContent('<html><title>本文shell</title><body><iframe style="display:none" src="about:blank"></iframe></body></html>');
  assert.equal((await page.evaluate(readDom)).nonRenderedFrameCount,0);
+ const legacy=body.replace('<main>','<div id="contents">').replace('</main>','</div>');
+ const pixel='<iframe src="https://metrics.example.org/sync" width="0" height="0" aria-hidden="true" style="border:none;position:absolute;left:-999px;top:-999px"></iframe>';
+ const hiddenFrame='<iframe src="https://metrics.example.org/pixel" style="display:none"></iframe>';
+ await page.setContent(legacy);
+ for (const markup of [hiddenFrame,pixel]) {
+   await page.evaluate(html=>document.body.insertAdjacentHTML('beforeend',html),markup);
+   d=await page.evaluate(readDom);
+   assert.equal(d.observationHtml.includes('<iframe'),false);
+   assert.equal(d.html.includes('<iframe'),true);
+   assert.equal(d.legacyFramesComplete,false);
+ }
+ for(const markup of [pixel.replace('true','false'),hiddenFrame.replace('src=', 'srcdoc="本文" src='),hiddenFrame.replace('display:none','display:block'),'<section>'+hiddenFrame+'</section>',hiddenFrame.replace('https://metrics.example.org/pixel','about:blank')]){
+   await page.setContent(legacy+markup);
+   assert.equal((await page.evaluate(readDom)).nonRenderedFrameCount,0);
+ }
+ await page.setContent('<h1>本文枠</h1>'+hiddenFrame);
+ assert.equal((await page.evaluate(readDom)).nonRenderedFrameCount,0);
  console.log('current entry non-content DOM boundary: PASS');
  } finally {await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -14670,11 +14670,27 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
           const frames = Array.from(document.querySelectorAll('iframe'));
           const copies = Array.from(copy.querySelectorAll('iframe'));
           let nonRenderedFrameCount = 0;
+          const hasMain = !!document.querySelector('main,[role="main"]');
+          const substantialBody = frames.length && String(document.body?.innerText || '').trim().length >= 300;
+          // mainのない従来型HTMLでは、可視見出しを含む独立した本文が必要。
+          const independentBody = substantialBody && Array.from(document.querySelectorAll('h1')).some(h => {
+            const section = h.closest('article,#contents,#content,#main');
+            return section && !section.closest('header,footer,aside,nav,[hidden],[aria-hidden="true"]') &&
+              h.getClientRects().length && getComputedStyle(h).visibility === 'visible' && h.innerText.trim() &&
+              section.innerText.trim().length >= 300;
+          });
           frames.forEach((frame, index) => {
+            if (!substantialBody || !copies[index] || frame.hasAttribute('srcdoc')) return;
             const rect = frame.getBoundingClientRect();
-            // 表示本文のない通常ページ内widgetのみ。srcdocと本文shellは対象外。
-            if (document.querySelector('main,[role="main"]') && String(document.body && document.body.innerText || '').trim().length >= 300 &&
-                !frame.hasAttribute('srcdoc') && getComputedStyle(frame).display === 'none' && rect.width === 0 && rect.height === 0 && copies[index]) {
+            if (rect.width !== 0 || rect.height !== 0) return;
+            const hidden = getComputedStyle(frame).display === 'none';
+            const offscreen = frame.getAttribute('aria-hidden') === 'true' && frame.width === '0' &&
+              frame.height === '0' && rect.right < 0 && rect.bottom < 0;
+            // 追加対象は本文外の直下に挿入された非表示の外部通信枠に限定。
+            const auxiliary = (hasMain || independentBody) && frame.parentElement === document.body &&
+              (hidden || offscreen) && !frame.title && !frame.name && /^https:\/\//i.test(frame.src) && URL.canParse(frame.src) &&
+              new URL(frame.src).origin !== location.origin;
+            if ((hasMain && hidden) || auxiliary) {
               copies[index].remove(); nonRenderedFrameCount++;
             }
           });
