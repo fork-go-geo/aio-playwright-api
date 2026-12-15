@@ -83,3 +83,10 @@ const policy=()=>Object.assign(hooks.buildAiPolicyTrustSignalV1_(origin,{robots:
  result=await context.collectLightPostCoverageSupplementals_({},entry,{lightBudget:exhausted,aiPolicy:policy(),sourceRunId:run});assert.equal(started,false);assert.equal(result.sitemapFlags.skippedDueToBudget,true);
  console.log('XML sitemap: 同run再利用・別run/entry/origin拒否・全404・取得失敗・deadline根拠保持・遅延結果拒否 PASS');
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+{
+ const verify=prefix=>hooks.hasSitemapPrefixEvidenceV1_(prefix,origin);
+ const head='<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>'+origin+'/page</loc>';
+ assert(verify(head));
+ for(const invalid of [head.slice(0,-3),'<html>'+head,head.replace(origin,'https://other.invalid'),head.replace('urlset','sitemapindex'),head.replace('xmlns','badxmlns')])assert(!verify(invalid));
+}

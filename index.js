@@ -347,8 +347,9 @@ async function discoverSitemapFromOrigin_(origin, fetchText, options = {}) {
     if (accepted) return false; // 先に確定した同runの成功結果を遅延応答で変更しない。
     const status = res && typeof res.status === 'number' ? res.status : null;
     if (result.httpStatus === null) result.httpStatus = status;
-    const validXml = !!(res && res.ok && looksLikeSitemapXml_(res.text || '', res.contentType || ''));
-    result.responses.push({ url:targetUrl, httpStatus:status, validXml });
+    const rootOnly = !!(res && res.sitemapRootObserved === true && status === 200 && res.finalUrl === targetUrl);
+    const validXml = rootOnly || !!(res && res.ok && looksLikeSitemapXml_(res.text || '', res.contentType || ''));
+    result.responses.push({ url:targetUrl, httpStatus:status, validXml, ...(rootOnly ? {rootOnly:true} : {}) });
     if (validXml) {
       accepted = true;
       result.checked = true;
@@ -6049,6 +6050,11 @@ async function requestValidatedSubpageHtmlV1_(target, opts = {}) {
           size += part.length;
           if (size > maxBytes) {
             const error = new Error('html_body_too_large'); error.code = 'HTML_BODY_TOO_LARGE';
+            // 上限を超えても、転送なしの公開XMLで確認済みの存在証拠だけを保持する。
+            if (opts.sitemapProbe && response.statusCode === 200 && chunks.length) {
+              const prefix = Buffer.concat(chunks, Math.min(8192,size-part.length)).toString('utf8');
+              error.sitemapRootObserved = hasSitemapPrefixEvidenceV1_(prefix,parsed.origin);
+            }
             try { response.destroy(error); } catch (_) {}
             return finish(reject, error);
           }
@@ -6094,6 +6100,7 @@ async function fetchValidatedTextResponseV1_(value, opts = {}) {
       signal: opts.signal,
       dnsLookup: opts.dnsLookup,
       maxBytes,
+      sitemapProbe: opts.sitemapProbe === true && hop === 0,
       headers: Object.assign({}, opts.headers || {}, typeof opts.headersForUrl === 'function' ? opts.headersForUrl(checked.url) : {})
     });
     const status = Number(response && response.status || 0);
@@ -8103,6 +8110,15 @@ async function fetchSubpagePlaywrightScopedLight(url, opts = {}) {
   return fetchSubpageWithTrailingSlashRetry_(url, retryUrl => fetchSubpagePlaywrightScopedLightOnce_(retryUrl, opts));
 }
 
+function hasSitemapPrefixEvidenceV1_(prefix,origin) {
+  const match = /^\s*(?:<\?xml\s[^?]*\?>\s*)?(?:<\?xml-stylesheet\s[^?]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)?<(urlset|sitemapindex)\s+xmlns=["']https?:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9["'][^>]*>\s*<(url|sitemap)>\s*<loc>\s*([^<>\s]+)\s*<\/loc>/.exec(prefix);
+  if (!match || (match[1]==='urlset') !== (match[2]==='url')) return false;
+  try {
+    const loc = new URL(match[3]);
+    return !loc.username && !loc.password && loc.origin === origin;
+  } catch (_) { return false; }
+}
+
 async function fetchDiscoverSubpageText(url, timeoutMs = 8000, executionAuth = null) {
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
@@ -8114,6 +8130,7 @@ async function fetchDiscoverSubpageText(url, timeoutMs = 8000, executionAuth = n
         'Accept': 'application/xml,text/xml,text/html,*/*;q=0.8',
         'User-Agent': GEO_UNIFIED_OBSERVER_SITEMAP_UA_V1_
       },
+      sitemapProbe: !executionAuth && /[.]xml$/i.test(url),
       maxBytes: 2 * 1024 * 1024
     }, executionAuth);
     const status = response && typeof response.status === 'number' ? response.status : null;
@@ -8122,6 +8139,8 @@ async function fetchDiscoverSubpageText(url, timeoutMs = 8000, executionAuth = n
     const text = String(await response.text() || '').slice(0, 2 * 1024 * 1024);
     return { ok: true, status, text, contentType, finalUrl: response.url || url };
   } catch (e) {
+    if (e?.code === 'HTML_BODY_TOO_LARGE' && e.sitemapRootObserved === true && !executionAuth)
+      return {ok:false,status:200,text:'',finalUrl:url,sitemapRootObserved:true,error:'sitemap_body_limit'};
     return { ok: false, status: null, text: '', finalUrl: url, error: String(e && (e.message || e) || '').slice(0, 160) };
   } finally {
     if (timer) clearTimeout(timer);
@@ -8152,9 +8171,9 @@ async function collectDiscoverSitemapCandidates(origin, candidateMap, sourceSumm
       errors.push({ source: 'sitemap', message: String(rootRes.status) });
       break;
     }
-    // 同一実行・同一URLで確定した不在だけを後段のXML確認に再利用する。
+    // 同一実行・同一URLの不在または上限到達前のXML存在根拠を再利用。
     if (opts.profileContext && !opts.executionAuth && rootRes.finalUrl === sitemapUrl &&
-        (rootRes.status === 404 || rootRes.status === 410)) {
+        (rootRes.status === 404 || rootRes.status === 410 || rootRes.sitemapRootObserved === true)) {
       const cache = opts.profileContext.xmlMissing || (opts.profileContext.xmlMissing = new Map());
       cache.set(sitemapUrl, rootRes);
     }
