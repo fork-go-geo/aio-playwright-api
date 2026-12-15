@@ -4113,7 +4113,8 @@ function extractLegalOperatorInfoFromHtml_(html, sourceUrl, meta = {}) {
   };
   let timeoutId = null;
   try {
-    const $ = cheerio.load(String(html || ''));
+    // 同一呼び出しのHTMLに限り、既に解析済みの文書を読み取り専用で使う。
+    const $ = meta?.entryJsonLdContextV1?.parsedDocument || cheerio.load(String(html || ''));
     const title = normalizeSubpageJsonLdText((meta && meta.title) || $('title').first().text());
     const h1Texts = Array.isArray(meta && meta.h1Texts) ? meta.h1Texts : $('h1').map((_, el) => normalizeSubpageJsonLdText($(el).text())).get();
     const pageHay = [sourceUrl, title].concat(h1Texts).join(' ');
@@ -16621,7 +16622,7 @@ async function collectHtmlContentJsonLdSummaryLight(page, opts = {}) {
     }
     if (opts.sourceRunId && opts.navigationCompleted===true) {
       const declaration=extractOperatorIdentityInfoFromHtml_(html,opts.entryKey,{highConfidenceCompanyProfile:true,
-        entryJsonLdContextV1:{entryKey:opts.entryKey,documentUrl:page.url(),sourceRunId:opts.sourceRunId,navigationCompleted:true}});
+        entryJsonLdContextV1:{parsedDocument:$,entryKey:opts.entryKey,documentUrl:page.url(),sourceRunId:opts.sourceRunId,navigationCompleted:true}});
       if (declaration.observed===true) {
         const introduction=summary.entryOperatorDeclarationV1;
         if (introduction && introduction.observed===true && (introduction.conflict===true || operatorIdentityFieldsConflict_(introduction,declaration))) {
