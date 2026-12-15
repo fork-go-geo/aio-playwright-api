@@ -6458,6 +6458,7 @@ async function fetchSubpageHtmlLightOnce_(url, opts = {}) {
           await retryTransient()) continue;
       const location = responseHeaderValueV1_(response && response.headers, 'location');
       if ([301, 302, 303, 307, 308].includes(status)) {
+        if (opts.directSellerNotice) return emptyHtmlFetchResult(currentUrl.href, status, 'seller_redirect_rejected', 'fetch');
         if (!location) return emptyHtmlFetchResult(currentUrl.toString(), status, buildFetchError('fetch', null, { reason: 'redirect_location_missing', status, finalUrl: currentUrl }), 'fetch');
         if (redirects >= SUBPAGE_HTML_MAX_REDIRECTS_V1_) return emptyHtmlFetchResult(currentUrl.toString(), status, buildFetchError('fetch', null, { reason: 'redirect_limit', status, finalUrl: currentUrl }), 'fetch');
         let target;
@@ -6513,6 +6514,7 @@ async function fetchSubpageHtmlLightOnce_(url, opts = {}) {
       try {
         const refresh = cheerio.load(html)('meta[http-equiv="refresh" i]').first().attr('content') || '';
         const match = String(refresh).match(/url\s*=\s*([^;]+)/i);
+        if (match && opts.directSellerNotice) return emptyHtmlFetchResult(finalUrl, status, 'seller_redirect_rejected', 'fetch');
         if (match && Number(opts._metaRefreshDepth || 0) < 1) {
           const target = new URL(String(match[1] || '').trim().replace(/^['"]|['"]$/g, ''), finalUrl);
           if (target.origin === initialUrl.origin && target.toString() !== finalUrl) return fetchSubpageHtmlLightOnce_(target.toString(), Object.assign({}, opts, { _metaRefreshDepth: Number(opts._metaRefreshDepth || 0) + 1 }));
@@ -6537,6 +6539,7 @@ async function fetchSubpageHtmlLightOnce_(url, opts = {}) {
 }
 
 async function fetchSubpageHtmlLight(url, opts = {}) {
+  if (opts.directSellerNotice) return fetchSubpageHtmlLightOnce_(url, opts);
   return fetchSubpageWithTrailingSlashRetry_(url, retryUrl => fetchSubpageHtmlLightOnce_(retryUrl, opts));
 }
 
@@ -7611,8 +7614,14 @@ function collectOfficialExternalOperatorProfileCandidates_(links, origin) {
     if (unique.length === 1) {
       const link = unique[0];
       const source = link.headerBrandCompanyName ? 'header' : 'footer';
+      // 社名照合済みのヘッダーと同じ法人サイトへの、可視の特商法リンクだけを保持する。
+      const notices = source === 'header' ? (links.footerLinks || []).filter(item =>
+        item.visible === true && item.footerScope === true && item.sourceEntryUrl === link.sourceEntryUrl &&
+        /^(?:特定商取引法|特商法)(?:に基づく)?(?:表記|表示)$/.test(normalizeSubpageJsonLdText(item.text))) : [];
+      const notice = notices.length === 1 ? notices[0] : null;
       out.push({url:link.href,label:normalizeSubpageJsonLdText(link.text).slice(0,120),source,sources:[source],score:0,
         profileCompanyName:link.headerBrandCompanyName || null,
+        ...(notice ? {sellerNotice:{url:notice.href,label:notice.text}} : {}),
         unconfirmedFooterProfileCandidate:true,operatorProfileEntryUrl:link.sourceEntryUrl,operatorRelationSourceOrigin:sourceOrigin});
     }
   }
@@ -14119,7 +14128,26 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
     // Coverage field conflicts cannot veto the independent, relation-backed probe.
     if (!operatorIdentityInfo) {
       const operatorCandidates = operatorSelectionPlan.selected;
-      const operatorCandidate = operatorCandidates[0] || null;
+      let operatorCandidate = operatorCandidates[0] || null;
+      const brand = operatorCandidate;
+      // 既存の外部会社トップ探索を置き換える。追加巡回、認証、転送、別runの利用は禁止。
+      if (siteMode === 'ec' && !opts.executionAuth && brand?.unconfirmedFooterProfileCandidate === true &&
+          brand.source === 'header' && brand.sellerNotice && brand.operatorProfileEntryUrl === normalized.topUrl &&
+          opts.entryKey === normalized.topUrl && brand.operatorRelationSourceOrigin === normalized.origin &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(opts.sourceRunId || '')) &&
+          /株式会社|合同会社|有限会社/.test(brand.profileCompanyName || '')) {
+        try {
+          const notice = new URL(brand.sellerNotice.url), root = new URL(brand.url);
+          if (notice.protocol === 'https:' && notice.origin === root.origin && notice.origin !== normalized.origin &&
+              root.pathname === '/' && notice.pathname !== '/' && !notice.username && !notice.password &&
+              !notice.search && !notice.hash && !notice.port && validateSafeSubpageFetchUrlV1_(notice).ok &&
+              !htmlPages.some(p => p.url === notice.href || p.finalUrl === notice.href)) {
+            operatorCandidate = {url:notice.href,label:brand.sellerNotice.label,source:'footer',sources:['footer'],
+              operatorRelationSourceOrigin:normalized.origin,operatorIdentityProbeSourceType:'legal',
+              operatorIdentityProbeTier:'linked_seller_notice',sellerName:brand.profileCompanyName};
+          }
+        } catch (_) { /* 不正なリンクは既存の会社トップ探索に影響させない */ }
+      }
       if (operatorCandidate) {
         selectedOperatorIdentityCandidate = operatorCandidate;
         const operatorProbeSourceType = operatorCandidate.operatorIdentityProbeSourceType === 'legal' ? 'legal' : 'company_profile';
@@ -14157,6 +14185,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
           secondProbeResult: null
         };
         const operatorOptions = {
+          directSellerNotice: !!operatorCandidate.sellerName,
           retryPrimaryProfile: operatorCandidates.length === 1 && operatorProbeSourceType === 'company_profile' &&
             !opts.executionAuth && !operatorCandidate.operatorPolicyContextV1 && !!operatorRelationEvidence &&
             !htmlPages.some(page => page.url === operatorCandidate.url),
@@ -14189,6 +14218,17 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
         if (!operatorPage) {
           const operatorProbeResult = await fetchSubpageHtmlLightUrls_([operatorCandidate.url], operatorOptions);
           operatorPage = operatorProbeResult?.pages?.[0] || null;
+        }
+        if (operatorCandidate.sellerName && operatorPage) {
+          const seller = operatorPage.legalOperatorInfo;
+          const canonical = name => normalizeSubpageJsonLdText(name).normalize('NFKC').replace(/\s+/g,'');
+          if (operatorPage.ok !== true || operatorPage.status !== 200 || operatorPage.finalUrl !== operatorCandidate.url ||
+              seller?.sourceUrl !== operatorCandidate.url || seller.observed !== true || seller.hasOperatorInfo !== true ||
+              seller.conflict === true || !seller.address || !seller.telephone ||
+              canonical(seller.companyName) !== canonical(operatorCandidate.sellerName) ||
+              operatorPage.h1Texts?.length !== 1 || !/^(?:特定商取引法|特商法)(?:に基づく)?(?:表記|表示)$/.test(operatorPage.h1Texts[0])) {
+            operatorPage = {ok:false, url:operatorCandidate.url, status:operatorPage.status, error:'seller_identity_unconfirmed',errorStage:'parse'};
+          }
         }
         let completedOperatorProbePath = [];
         let completedOperatorProbeCandidate = operatorCandidate;
@@ -14225,7 +14265,8 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
       );
       if (normalizedOperatorIdentity) {
           normalizedOperatorIdentity.operatorIdentityFieldExtractionAuditV1 = rawOperatorIdentity.operatorIdentityFieldExtractionAuditV1 || null;
-          const formalRecord = attachOperatorIdentityProbeProvenance_(normalizedOperatorIdentity, operatorCandidate);
+          const formalRecord = attachOperatorIdentityProbeProvenance_(normalizedOperatorIdentity, operatorCandidate,
+            operatorCandidate.sellerName ? {relation:'matching_header_footer_legal_seller'} : {});
           formalRecord.observationComplete = operatorIdentityProbe.observationComplete;
           if (operatorProbeSourceType === 'legal') legalOperatorInfo = formalRecord;
           operatorIdentityInfo = formalRecord;
@@ -14280,7 +14321,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
         // ranked, independently eligible *landing* as a fallback.  It uses
         // the same safe fetcher and never enables a second traversal, keeping
         // the historical maximum of three operator requests intact.
-        const fallbackCandidate = operatorCandidates[1] || null;
+        const fallbackCandidate = operatorCandidate.sellerName ? null : operatorCandidates[1] || null;
         if (canAttemptOperatorIdentityFallbackV1_(operatorPage, fallbackCandidate) &&
             !htmlPages.some(page => page.url === fallbackCandidate.url && isDeniedSubpageV1_(page))) {
           selectedOperatorIdentityFallbackCandidate = fallbackCandidate;

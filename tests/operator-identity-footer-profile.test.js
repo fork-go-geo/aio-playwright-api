@@ -45,6 +45,27 @@ const directLinks=h.collectExplicitCompanyProfileDetailLinksFromHtml_('<a href="
 assert.equal(directLinks.length,1);assert.equal(directLinks[0].url,company+'profile/about');
 assert.equal(h.collectExplicitCompanyProfileDetailLinksFromHtml_('<a href="/profile/group/other/profile">会社概要</a>',company).length,0);
 (async()=>{
+ for (const kind of ['valid','phone','name','heading','redirect','foreign','hidden','duplicate','entry','run','auth','failed']) {
+  const sellerUrl=company+'legal/', calls=[],signals={};
+  const notice={href:kind==='foreign'?detail.replace('operator','other'):sellerUrl,text:'特定商取引法表記',visible:kind!=='hidden',footerScope:true,sourceEntryUrl:entry};
+  const cs=h.collectOfficialExternalOperatorProfileCandidates_({
+    navLinks:[{href:company,text:'架空',headerBrandCompanyName:'架空株式会社',sourceEntryUrl:entry}],
+    footerLinks:kind==='duplicate'?[notice,{...notice,href:detail}]:[notice]},origin);
+  const plan=h.buildOperatorIdentityProbeSelectionPlan_(cs,'ec',2);
+  const discovered={candidates:[],totalCandidates:0,sourceSummary:{},errors:[],operatorIdentityCandidates:cs,operatorIdentityAuditCandidates:cs,operatorIdentitySelectionPlan:plan};
+  await runtime.exports.runFixture(discovered,async(urls,opts)=>({pages:urls.map(url=>{
+    calls.push(url);
+    if(url!==sellerUrl)return {url,ok:false,error:'fixture_timeout'};
+    assert.equal(opts.directSellerNotice,true);
+    const html='<h1>'+(kind==='heading'?'会社情報':'特定商取引法に基づく表記')+'</h1><dl><dt>会社名</dt><dd>'+(kind==='name'?'別':'架空')+'株式会社</dd><dt>所在地</dt><dd>東京都千代田区架空1-2-3</dd>'+(kind==='phone'?'':'<dt>電話番号</dt><dd>03-1234-5678</dd>')+'</dl>';
+    const page=h.parseSubpageJsonLdLightHtml(url,kind==='redirect'?detail:url,200,html,'ec',opts);
+    if(kind==='failed')page.ok=false;
+    return page;
+  })}),signals,entry,{siteMode:'ec',maxObserve:5,lightBudget:h.createLightRequestBudget_(Date.now()),sourceRunId:kind==='run'?'':runId,entryKey:kind==='entry'?detail:entry,executionAuth:kind==='auth'?{}:null});
+  if(kind==='valid') assert.deepEqual(calls,[sellerUrl]);
+  if(['foreign','hidden','duplicate','entry','run','auth'].includes(kind))assert.ok(!calls.includes(sellerUrl),kind);
+  assert.equal(signals.trustSignals?.operatorIdentityInfo?.hasOperatorInfo===true,kind==='valid',kind);
+ }
  for(const kind of ['normal','failed_landing','failed_detail','wrong_entry','missing_run','wrong_detail_origin','header_normal','header_wrong_company','header_failed_detail','header_wrong_entry','header_missing_run','header_width','header_width_wrong_company']){
   const sourceEntry=kind.endsWith('wrong_entry')?origin+'/other':entry;
   const isHeader=kind.startsWith('header_');
