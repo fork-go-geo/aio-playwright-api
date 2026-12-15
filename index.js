@@ -17576,6 +17576,10 @@ function buildAiPolicyTrustSignalV1_(origin, observations = {}) {
     const serverError = typeof httpStatus === 'number' && httpStatus >= 500 && httpStatus <= 599;
     const text = String(r.text || '');
     const isHtml = /text\/html/i.test(String(r.contentType || '')) || /^\s*(?:<!doctype\s+html|<html\b|<head\b|<body\b)/i.test(text);
+    const directComplete = r.directComplete === true && !fetchError && r.redirected === false &&
+      (httpStatus === 404 || httpStatus === 410 ||
+       (httpStatus === 200 && r.ok && !isHtml && /^text\/(?:plain|markdown)(?:;|$)/i.test(r.contentType || '') &&
+        !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffd<>]|^\s*#{1,6}\s*(?:[45]\d\d\b|error\b|forbidden|access denied|unauthorized|bad gateway|service unavailable|エラー|アクセス拒否|メンテナンス)/im.test(text)));
     const structure = kind !== 'robots' && r.ok && !isHtml ? classifyLlmsDocumentV1_(text,base) : '';
     const hasValidContent = kind === 'robots' ? r.ok === true :
       (structure === 'structured' && httpStatus === 200 && r.redirected !== true &&
@@ -17592,6 +17596,7 @@ function buildAiPolicyTrustSignalV1_(origin, observations = {}) {
       httpStatus,
       status,
       hasValidContent,
+      ...(directComplete ? {directComplete:true} : {}),
       ...(structure === 'heading_only' ? {contentIssue:'heading_only'} : {}),
       fetchError,
       timeout,
@@ -17656,8 +17661,9 @@ async function collectAiPolicyTrustSignalV1_(pageUrl, timeoutMs = 1500, executio
       }, executionAuth);
       const status = response && typeof response.status === 'number' ? response.status : null;
       const contentType = response && response.headers && response.headers.get ? String(response.headers.get('content-type') || '') : '';
-      const text = response && response.ok ? String(await response.text() || '').slice(0, 120000) : '';
-      return { ok: !!(response && response.ok), status, text, contentType, redirected:response.redirected === true };
+      const raw = response && response.ok ? String(await response.text() || '') : '';
+      const directComplete = !executionAuth && response.url === url && response.redirected === false && raw.length <= 120000;
+      return { ok: !!(response && response.ok), status, text:raw.slice(0,120000), contentType, directComplete, redirected:response.redirected === true };
     } catch (e) {
       return { ok: false, status: null, text: '', contentType: '', errorMessage: String(e && (e.message || e) || '').slice(0, 180) };
     } finally {
