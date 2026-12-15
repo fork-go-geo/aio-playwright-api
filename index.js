@@ -3362,6 +3362,7 @@ function isLegalOperatorCandidatePath_(value) {
   const path = (() => {
     try { return new URL(String(value || '')).pathname.toLowerCase(); } catch (_) { return String(value || '').toLowerCase(); }
   })();
+  if (/\/(?:law|legal)[-_](?:guide|blog|column|news|article|seminar)(?:[.\/_-]|$)/i.test(path)) return false;
   return /\/(?:policies\/legal-notice|legal-notice|legal|law|commercial-transactions|specified-commercial-transactions|tokushoho)(?:\/|$|-|_)/i.test(path);
 }
 
@@ -12492,7 +12493,8 @@ function buildObservedCompanyProfileHubDetailRelationEvidenceV1_(hubCandidate, h
         entryKey: entry.href, sourceRunId: run };
     } catch (_) { return null; }
   }
-  if (String(siteMode || '').toLowerCase() !== 'corporate') return null;
+  const namedService = siteMode === 'saas';
+  if (!namedService && String(siteMode || '').toLowerCase() !== 'corporate') return null;
   if (!hubCandidate || !hubPage || hubPage.ok !== true || !detailLink || !detailPage || detailPage.ok !== true) return null;
   if (!detailIdentity || detailIdentity.observed !== true || detailIdentity.conflict === true ||
       !normalizeSubpageJsonLdText(detailIdentity.companyName || detailIdentity.operatorName)) return null;
@@ -12514,13 +12516,33 @@ function buildObservedCompanyProfileHubDetailRelationEvidenceV1_(hubCandidate, h
     if (entry.protocol !== 'https:' || hub.protocol !== 'https:' || detail.protocol !== 'https:' || observed.protocol !== 'https:') return null;
     if (entry.origin !== hub.origin || hub.origin !== detail.origin || detail.origin !== observed.origin) return null;
     if (discoverSubpageCandidateKey(detail.toString()) !== discoverSubpageCandidateKey(observed.toString())) return null;
+    if (namedService) {
+      // 商品ページに企業サイトの判定を流用しない。入口の社名付きホームリンクと
+      // 独立したナビ・フッターの両方を、今回の会社詳細まで突合する。
+      const link = opts.homeLink;
+      if (!link || !detailIdentity.address || !opts.sourceRunId ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(opts.sourceRunId) ||
+          hubCandidate.sourceRunId !== opts.sourceRunId || hubCandidate.entryKey !== opts.entryKey ||
+          new URL(opts.entryKey).origin !== entry.origin || hubCandidate.url !== hub.href ||
+          detailLink.url !== detail.href || observed.href !== detail.href ||
+          !isExplicitCompanyProfileLabelV1_(detailLink.label) ||
+          !witnesses.some(w => isCompanyWitness(w) && w.sourceEntryUrl === opts.entryKey && w.source==='nav' && w.navigationScope && !w.footerScope) ||
+          !witnesses.some(w => isCompanyWitness(w) && w.sourceEntryUrl === opts.entryKey && w.source==='footer' && w.footerScope && !w.navigationScope)) return null;
+      const home = new URL(link.href);
+      if (home.origin !== entry.origin || home.username || home.password || home.search || home.hash ||
+          !/^\/(?:index\.html?)?$/.test(home.pathname)) return null;
+      const name = normalizeSubpageJsonLdText(detailIdentity.companyName).normalize('NFKC').replace(/\s*\(英文社名[^()]+\)$/,'').trim();
+      const label = normalizeSubpageJsonLdText(link.text).normalize('NFKC');
+      if (!/^(?:株式会社|有限会社|合同会社)[^()「」]{2,64}$/.test(name) ||
+          (label !== name && !label.endsWith('」'+name)) || /代理店|親会社|販売店|グループ会社|加盟店|提携先/.test(label)) return null;
+    }
     return {
       version: 'operator_identity_relation_evidence_v1',
       kind: 'explicit_same_origin_company_profile_relation',
       explicit: true,
       currentRun: true,
       relationLabel: normalizeSubpageJsonLdText(detailLink.label || '').slice(0, 160),
-      relationSource: 'nav_footer_corroborated_company_profile_hub_detail_relation',
+      relationSource: namedService ? 'named_home_nav_footer_company_profile_detail' : 'nav_footer_corroborated_company_profile_hub_detail_relation',
       relationSourceOrigin: entry.origin,
       candidateSourceUrl: detail.toString()
     };
@@ -14408,7 +14430,8 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
           } else {
             const detailIdentity = detailPage.operatorIdentityInfo;
             const detailRelationEvidence = buildObservedCompanyProfileHubDetailRelationEvidenceV1_(
-              operatorCandidate, operatorPage, directDetailLink, detailPage, detailIdentity, siteMode
+              operatorCandidate, operatorPage, directDetailLink, detailPage, detailIdentity, siteMode,
+              {entryKey:normalized.topUrl,sourceRunId:opts.sourceRunId,homeLink:geoSignalsV1.trustSignals?.companyLinkSource==='dom' ? geoSignalsV1.trustSignals.companyLinkSample : null}
             );
             const detailResult = adoptCompanyProfileIdentity(detailPage, directDetailLink.url, incompleteIdentity, detailRelationEvidence);
             operatorIdentityDetailProbeAuditContext = buildOperatorIdentityProbeAuditContextV1_(

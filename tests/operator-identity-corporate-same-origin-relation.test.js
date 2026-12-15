@@ -287,3 +287,17 @@ assert.equal(selected(savedLink), 1);
 for (const mode of ['ec','media','saas','shop_facility','generic']) {
   assert.equal(hooks.selectOperatorIdentityProbeCandidates_([savedLink], mode, 2).length, 0);
 }
+
+{
+ const run='edaa544b-1432-45ef-82d8-10532e225977',entry=entryOrigin+'/service/';
+ const c=candidate({sourceRunId:run,entryKey:entry});
+ c.operatorIdentityNavigationWitnesses.forEach(w=>w.sourceEntryUrl=entry);
+ const args={entryKey:entry,sourceRunId:run,homeLink:{href:entryOrigin+'/',text:'株式会社検証'}};
+ const test=(change={},data={})=>hooks.buildObservedCompanyProfileHubDetailRelationEvidenceV1_(c,{ok:true,finalUrl:companyUrl},detailLink,
+   {ok:true,finalUrl:detailUrl},identity({companyName:'株式会社検証',sourceUrl:detailUrl,...data}),'saas',{...args,...change});
+ assert.ok(test());
+ for(const patch of [{sourceRunId:'old'},{entryKey:entryOrigin+'/'},{homeLink:null},{homeLink:{href:entryOrigin+'/partners',text:'株式会社検証'}},{homeLink:{href:entryOrigin+'/',text:'代理店」株式会社検証'}}])
+  assert.equal(test(patch),null);
+ for(const patch of [{address:''},{conflict:true},{companyName:'株式会社検証別社'}]) assert.equal(test({},patch),null);
+ c.operatorIdentityNavigationWitnesses.pop();assert.equal(test(),null);
+}
