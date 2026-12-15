@@ -17547,6 +17547,25 @@ function buildHeadObservations_(input = {}, options = {}) {
 
 // Cloud Run is the observation authority for AI policy resources.  Keep this
 // contract under trustSignals rather than exposing an alternate aioCheck root.
+// 文字数だけで見出しを本文とみなさない。短い文書では説明と同一サイトの参照先を照合する。
+function classifyLlmsDocumentV1_(text, origin) {
+  var raw = String(text || '').trim();
+  if (!raw || /^[ \t]*(?:#{1,6}[ \t]+)?(?:404\b|not found\b|page not found\b|ページが見つかりません)/im.test(raw)) return 'invalid';
+  var lines = raw.split(/[\r\n]+/).map(function(line){return line.trim();}).filter(Boolean);
+  if (lines.every(function(line){return /^#{1,6}(?:[ \t]|$)/.test(line);})) return 'heading_only';
+  var plain = raw.replace(/\s+/g,' ');
+  if (plain.length >= 80) return 'standard';
+  if (!/^#\s+\S/.test(lines[0]) || !/^https:\/\/[^\s/?#@]+$/i.test(origin)) return 'invalid';
+  var summary = lines.some(function(line){
+    return /^>\s+\S/.test(line) && /(?:\bAI\b|\bLLMs?\b|人工知能|AI向け|AI利用|AI用)/i.test(line);
+  });
+  var reference = lines.some(function(line){
+    var link = /^[-*]\s+\[([^\]]+)\]\((https:\/\/[^\s()<>]+)\)(?:\s*:\s*.+)?$/i.exec(line);
+    return link && link[1].trim() && link[2].indexOf(origin + '/') === 0;
+  });
+  return summary && reference ? 'structured' : 'invalid';
+}
+
 function buildAiPolicyTrustSignalV1_(origin, observations = {}) {
   const base = String(origin || '').replace(/\/+$/, '');
   const classify = (kind, url, response) => {
@@ -17557,9 +17576,10 @@ function buildAiPolicyTrustSignalV1_(origin, observations = {}) {
     const serverError = typeof httpStatus === 'number' && httpStatus >= 500 && httpStatus <= 599;
     const text = String(r.text || '');
     const isHtml = /text\/html/i.test(String(r.contentType || '')) || /^\s*(?:<!doctype\s+html|<html\b|<head\b|<body\b)/i.test(text);
-    const hasValidContent = kind === 'robots'
-      ? r.ok === true
-      : (r.ok === true && !isHtml && text.replace(/\s+/g, ' ').trim().length >= 80 && /(?:\bllms\b|\bai\b|人工知能|会社|company|service|^#{1,3}\s+\S+)/im.test(text));
+    const structure = kind !== 'robots' && r.ok && !isHtml ? classifyLlmsDocumentV1_(text,base) : '';
+    const hasValidContent = kind === 'robots' ? r.ok === true :
+      (structure === 'structured' && httpStatus === 200 && r.redirected !== true &&
+        /^text\/(?:plain|markdown)(?:;|$)/i.test(r.contentType || '')) || (structure === 'standard' && /(?:\bllms\b|\bai\b|人工知能|会社|company|service|^#{1,3}\s+\S+)/im.test(text));
     const status = hasValidContent ? 'ok'
       : (httpStatus === 404 || httpStatus === 410 ? 'not_found'
         : (httpStatus === 401 || httpStatus === 403 ? 'access_denied'
@@ -17572,9 +17592,7 @@ function buildAiPolicyTrustSignalV1_(origin, observations = {}) {
       httpStatus,
       status,
       hasValidContent,
-      // 本文は出力せず、通信失敗と見出しのみのファイルを区別する。採点条件は維持。
-      ...(status === 'invalid_content' && !isHtml && /^#[ \t]+\S[^\r\n]*$/.test(text.trim())
-        ? {contentIssue:'heading_only'} : {}),
+      ...(structure === 'heading_only' ? {contentIssue:'heading_only'} : {}),
       fetchError,
       timeout,
       serverError,
@@ -17639,7 +17657,7 @@ async function collectAiPolicyTrustSignalV1_(pageUrl, timeoutMs = 1500, executio
       const status = response && typeof response.status === 'number' ? response.status : null;
       const contentType = response && response.headers && response.headers.get ? String(response.headers.get('content-type') || '') : '';
       const text = response && response.ok ? String(await response.text() || '').slice(0, 120000) : '';
-      return { ok: !!(response && response.ok), status, text, contentType };
+      return { ok: !!(response && response.ok), status, text, contentType, redirected:response.redirected === true };
     } catch (e) {
       return { ok: false, status: null, text: '', contentType: '', errorMessage: String(e && (e.message || e) || '').slice(0, 180) };
     } finally {

@@ -68,3 +68,16 @@ for (const text of ['\uFEFF# サービス案内\r\n\r\n','# タイトル\n本文
  assert.equal(policy.hasAiPolicyDeclaration,false);
  assert.equal(JSON.stringify(policy).includes('サービス案内'),false);
 }
+
+const shortDoc='# Example\n> AI向けサイト概要です。\n## Pages\n- [Home](https://fixture.invalid/)';
+for(const [text,valid] of [[shortDoc,true],[shortDoc.replace('fixture.invalid','fixture.invalid.evil'),false],
+ [shortDoc.replace('AI向けサイト概要です。','紹介'),false],['# '+ 'title '.repeat(20),false],
+ ['# title\n## '+ 'title '.repeat(20),false],['# 404 Not Found\n'+'service '.repeat(20),false]]) {
+ const signal=buildAiPolicyTrustSignalV1_('https://fixture.invalid',complete({llmsTxt:response(200,text)}));
+ assert.equal(signal.llmsTxt.hasValidContent,valid,text);
+ assert.equal(signal.hasAiPolicyDeclaration,valid);
+}
+for (const extra of [{redirected:true},{contentType:'text/html'},{status:206}]) {
+ const signal=buildAiPolicyTrustSignalV1_('https://fixture.invalid',complete({llmsTxt:response(200,shortDoc,extra)}));
+ assert.equal(signal.llmsTxt.hasValidContent,false);
+}
