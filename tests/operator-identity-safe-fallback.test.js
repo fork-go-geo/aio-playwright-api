@@ -112,3 +112,25 @@ console.log(JSON.stringify({
     corporateGenericSaasRegression: true
   }
 }));
+
+(async()=>{
+ const url='https://fixture.example.test/company/';
+ for(const status of [401,403,404,429,500,502,503,504,'reset','later']){
+  let calls=0;
+  const lightBudget={deadlineAt:Date.now()+30000,attemptSequence:1,skipped:[]};
+  const profileHtml={url};
+  const fetchImpl=async()=>{
+   calls++;
+   if(calls===1){
+    if(status==='reset')throw Object.assign(new Error(),{code:'ECONNRESET'});
+    if(status==='later')return {status:503,headers:{'retry-after':'60'}};
+    return {status,ok:false};
+   }
+   return {status:200,ok:true,headers:{'content-type':'text/html'},text:'<html>test</html>'};
+  };
+  const res=await hooks.fetchSubpageHtmlLightUrls_([url],{fetchImpl,lightBudget,retryPrimaryProfile:true,profileHtml});
+  const retried=[502,503,504,'reset'].includes(status);
+  assert.equal(calls,retried?2:1,String(status));assert.equal(!!profileHtml.html,retried);
+  assert.equal(JSON.stringify(res).includes('<html>test</html>'),false);
+ }
+})().catch(e=>{console.error(e);process.exitCode=1;});

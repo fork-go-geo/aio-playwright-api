@@ -6362,6 +6362,20 @@ async function fetchSubpageHtmlLightOnce_(url, opts = {}) {
       return recoveredCheck.url;
     };
     const activeSignal = controller ? controller.signal : parentSignal;
+    // 代替候補なしの公開会社概要だけ。元のタイマーを延長せず、同一診断で一度まで。
+    const retryDeadline = Date.now() + timeoutMs;
+    const retryTransient = async () => {
+      const b = opts.lightBudget;
+      if (!opts.retryPrimaryProfile || !b || b.profileRetry || b.attemptSequence !== 1 ||
+          opts.executionAuth || redirects || opts._metaRefreshDepth || activeSignal?.aborted ||
+          currentUrl.toString() !== url || retryDeadline - Date.now() < 1800 ||
+          getLightBudgetRemainingMs_(b,LIGHT_CORE_RESPONSE_RESERVE_MS) < 1800) return false;
+      await new Promise(resolve => setTimeout(resolve, 300 + Math.floor(Math.random()*200)));
+      if (activeSignal?.aborted || b.profileRetry || retryDeadline-Date.now()<1000 ||
+          getLightBudgetRemainingMs_(b,LIGHT_CORE_RESPONSE_RESERVE_MS)<1000) return false;
+      b.profileRetry = true;
+      return true;
+    };
     while (true) {
       const currentCheck = validateSafeSubpageFetchUrlV1_(currentUrl);
       if (!currentCheck.ok) return emptyHtmlFetchResult(currentUrl.toString(), null, currentCheck.reason, 'precheck');
@@ -6382,9 +6396,12 @@ async function fetchSubpageHtmlLightOnce_(url, opts = {}) {
         }
       } catch (error) {
         const timedOut = !!(controller && controller.signal && controller.signal.aborted);
+        if (!timedOut && error?.code === 'ECONNRESET' && await retryTransient()) continue;
         return emptyHtmlFetchResult(currentUrl.toString(), null, buildFetchError(timedOut ? 'timeout' : 'fetch', error), timedOut ? 'timeout' : 'fetch');
       }
       const status = response && typeof response.status === 'number' ? response.status : null;
+      if ([502,503,504].includes(status) && !responseHeaderValueV1_(response.headers,'retry-after') &&
+          await retryTransient()) continue;
       const location = responseHeaderValueV1_(response && response.headers, 'location');
       if ([301, 302, 303, 307, 308].includes(status)) {
         if (!location) return emptyHtmlFetchResult(currentUrl.toString(), status, buildFetchError('fetch', null, { reason: 'redirect_location_missing', status, finalUrl: currentUrl }), 'fetch');
@@ -14016,6 +14033,9 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
           secondProbeResult: null
         };
         const operatorOptions = {
+          retryPrimaryProfile: operatorCandidates.length === 1 && operatorProbeSourceType === 'company_profile' &&
+            !opts.executionAuth && !operatorCandidate.operatorPolicyContextV1 && !!operatorRelationEvidence &&
+            !htmlPages.some(page => page.url === operatorCandidate.url),
           siteMode,
           lightBudget,
           htmlFetchTimeoutMs: lightBudget ? LIGHT_COVERAGE_PRIORITY_HTML_MAX_MS : 4000,
@@ -14532,6 +14552,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
         secondProbeResult: operatorIdentityProbe && operatorIdentityProbe.secondProbeResult
       }
     );
+    geoSignalsV1.operatorIdentityCandidateAuditV1.transientRetry = lightBudget?.profileRetry === true;
     geoSignalsV1.operatorIdentityCandidateAuditV1.reusedCoverageHtml = operatorIdentityProbe.reusedCoverageHtml === true;
     geoSignalsV1.operatorIdentityCandidateAuditV1.observedCompanyProfileReason = observedCompanyProfileIdentity.reason;
     // This bounded provenance record is intentionally separate from the
@@ -17570,7 +17591,7 @@ function coverageObservationV2FailureKind_(input) {
   const value = String(input || '').toLowerCase();
   if (!value) return null;
   if (/timeout|abort|timed.?out/.test(value)) return 'timeout';
-  if (/401|403|access.denied|forbidden|unauthorized/.test(value)) return 'access_denied';
+  if (/401|403|429|access.denied|forbidden|unauthorized/.test(value)) return 'access_denied';
   if (/5\d\d|server.error/.test(value)) return 'server_error';
   if (/frame/.test(value)) return 'frame_incomplete';
   if (/render|ready.state/.test(value)) return 'render_incomplete';
@@ -18100,7 +18121,7 @@ async function readCoverageObservationV2Page_(page) {
       const distinctServiceNodes = serviceNodes.filter(el=>!serviceNodes.some(other=>other!==el&&other.contains(el)));
       const serviceText = clean(distinctServiceNodes.map(el => el.innerText || '').join(' '));
       let servicePrimaryContent = null;
-      if (!mainElement) {
+      if (!mainElement && outerMains.length === 0) {
         // Reuse the rendered primary-message observer's content regions and
         // chrome-stripped body-child path. Do not promote its boolean/length
         // summary: measure this document's actual service content here.
@@ -18159,16 +18180,24 @@ async function readCoverageObservationV2Page_(page) {
   }
 }
 
-async function observeCoverageObservationV2Candidates_(context, urls) {
+async function observeCoverageObservationV2Candidates_(context, urls, lightBudget) {
   const rows = [];
   for (const url of (Array.isArray(urls) ? urls : [])) {
     let candidate = null;
     try {
+      const timeout = takeLightBudgetTimeoutMs_(lightBudget,'coverage_candidate',COVERAGE_OBSERVATION_V2_PAGE_TIMEOUT_MS_,LIGHT_CORE_RESPONSE_RESERVE_MS,750);
+      if (!timeout || lightBudget?.currentAttempt?.controller?.signal?.aborted) {
+        rows.push({checked:false, attempted:false, renderComplete:false, frameComplete:false, failureKind:'timeout'});
+        continue;
+      }
       candidate = await context.newPage();
-      const response = await candidate.goto(url, { waitUntil: 'domcontentloaded', timeout: COVERAGE_OBSERVATION_V2_PAGE_TIMEOUT_MS_ });
+      const response = await candidate.goto(url, { waitUntil: 'domcontentloaded', timeout });
       const status = response && typeof response.status === 'function' ? response.status() : null;
-      if (status === 401 || status === 403) rows.push({ checked: false, attempted: true, renderComplete: false, frameComplete: false, failureKind: 'access_denied' });
-      else if (status != null && status >= 500) rows.push({ checked: false, attempted: true, renderComplete: false, frameComplete: false, failureKind: 'server_error' });
+      if (!(status >= 200 && status < 300) || status === 204 || status === 205 ||
+          (typeof response.url === 'function' && new URL(response.url()).origin !== new URL(url).origin)) {
+        rows.push({ checked:false, attempted:true, renderComplete:false, frameComplete:false,
+          failureKind:coverageObservationV2FailureKind_(String(status)), rateLimited:status===429 });
+      }
       else rows.push(await readCoverageObservationV2Page_(candidate));
     } catch (error) {
       rows.push({ checked: false, attempted: true, renderComplete: false, frameComplete: false,
@@ -18178,7 +18207,7 @@ async function observeCoverageObservationV2Candidates_(context, urls) {
   return rows;
 }
 
-async function collectCoverageObservationsV2_(geoSignalsV1, page, pageUrl, context) {
+async function collectCoverageObservationsV2_(geoSignalsV1, page, pageUrl, context, lightBudget) {
   let origin = '';
   try { origin = new URL(String(pageUrl || '')).origin; } catch (_) {}
   // Breadcrumb candidates must be descendants of the diagnosed entry path,
@@ -18218,11 +18247,16 @@ async function collectCoverageObservationsV2_(geoSignalsV1, page, pageUrl, conte
   const candidateFacts = new Map();
   if (canOpen) {
     const urls = Array.from(new Set([...faqUrls, ...serviceUrls, ...breadcrumbUrls]));
-    let next = 0;
+    let next = 0, rateLimited = false;
     async function worker() {
       while (next < urls.length) {
         const candidateUrl = urls[next++];
-        const rows = await observeCoverageObservationV2Candidates_(context, [candidateUrl]);
+        if (rateLimited) {
+          candidateFacts.set(candidateUrl,{checked:false,attempted:false,renderComplete:false,frameComplete:false,failureKind:'access_denied'});
+          continue;
+        }
+        const rows = await observeCoverageObservationV2Candidates_(context, [candidateUrl],lightBudget);
+        if (rows[0].rateLimited) rateLimited = true;
         candidateFacts.set(candidateUrl, rows[0]);
       }
     }
@@ -28001,7 +28035,7 @@ async function scrapeOnce(req, res, lightBudget = null, scrapeOptions = {}) {
       attachHtmlSitemapCoverageSignalToGeoSignalsV1_(geoSignalsV1, htmlSitemapCoverageSignal);
       // V2 is a separate producer-only observation. It runs after the legacy
       // coverage attachment so the legacy aggregate cannot overwrite it.
-      await collectCoverageObservationsV2_(geoSignalsV1, page, finalUrl || urlToFetch, context);
+      await collectCoverageObservationsV2_(geoSignalsV1, page, finalUrl || urlToFetch, context, signalsFirstLight ? lightBudget : null);
       if (signalsFirstLight) {
         const coverageSkippedDueToBudget = !!(coverageSignals && coverageSignals.skippedDueToBudget === true);
         lightBudget.coverageTrace.skippedDueToBudget = coverageSkippedDueToBudget;

@@ -87,3 +87,16 @@ const facts={readyState:'complete',mainContentObserved:true,mainTextLength:1000,
  assert.ok(!failureFiltered || failureFiltered.pages.length===0,'failed representative observations cannot enter the reused producer');
  console.log('coverage candidates: same-run reuse, bounded concurrency, failure preservation and run isolation passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+(async()=>{
+ const h=require('../index.js').__lightBudgetTestHooks;
+ for (const status of [null,204,401,403,404,429,503]){
+  let reads=0;
+  const ctx={async newPage(){return {goto:async()=>({status:()=>status}),evaluate:async()=>{reads++;return facts;},close:async()=>{}};}};
+  const [row]=await h.observeCoverageObservationV2Candidates_(ctx,[origin+'/faq']);
+  assert.equal(row.checked,false);assert.equal(reads,0);
+  if(status===429)assert.equal(row.failureKind,'access_denied');
+ }
+ const [row]=await h.observeCoverageObservationV2Candidates_({},[origin+'/faq'],{deadlineAt:Date.now(),skipped:[]});
+ assert.equal(row.attempted,false);
+})().catch(e=>{console.error(e);process.exitCode=1});
