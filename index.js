@@ -6106,6 +6106,13 @@ async function requestValidatedSubpageHtmlV1_(target, opts = {}) {
           try { response.resume(); } catch (_) {}
           return finish(reject, error);
         }
+        // 接続先照合後、公開AI方針の直接応答で使わないエラー本文だけを省く。
+        // 200の本文や転送先の取得、認証付き取得は従来どおり最後まで検証する。
+        if (opts.policyStatusOnly && response.statusCode >= 400 && response.statusCode < 600) {
+          finish(resolve, {status:response.statusCode, ok:false, headers:response.headers || {}, text:''});
+          response.destroy();
+          return;
+        }
         const chunks = [];
         let size = 0;
         // 容量超過が確定した公開XMLは、既存の存在判定に必要な先頭だけを読む。
@@ -6167,6 +6174,7 @@ async function fetchValidatedTextResponseV1_(value, opts = {}) {
       signal: opts.signal,
       dnsLookup: opts.dnsLookup,
       maxBytes,
+      policyStatusOnly: opts.policyStatusOnly === true && hop === 0,
       sitemapProbe: opts.sitemapProbe === true && hop === 0,
       headers: Object.assign({}, opts.headers || {}, typeof opts.headersForUrl === 'function' ? opts.headersForUrl(checked.url) : {})
     });
@@ -17655,6 +17663,7 @@ async function collectAiPolicyTrustSignalV1_(pageUrl, timeoutMs = 1500, executio
     const timer = controller ? setTimeout(() => controller.abort(), remaining) : null;
     try {
       const response = await fetchPublicSiteTextV1_(url, {
+        policyStatusOnly: !!budget && !executionAuth,
         method: 'GET',
         signal: controller ? controller.signal : undefined,
         headers: { 'Accept': 'text/plain,*/*;q=0.8', 'User-Agent': 'geo-unified-observer-aio-check/1.0' }

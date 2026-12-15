@@ -10,6 +10,7 @@ async function observe(available,delay,auth=null,status=404,body=null,redirected
     buildAiPolicyTrustSignalV1_:hooks.buildAiPolicyTrustSignalV1_,
     fetchPublicSiteTextV1_:async(url,opts)=>{
       calls++;
+      assert.equal(opts.policyStatusOnly,!auth);
       if(body!==null) return {url,redirected,status,ok:status===200,headers:{get:()=>'text/plain'},text:async()=>body};
       return new Promise((resolve,reject)=>{
         const timer=setTimeout(()=>resolve({ok:false,status}),delay);
@@ -21,7 +22,42 @@ async function observe(available,delay,auth=null,status=404,body=null,redirected
   assert.equal(calls,available>0?3:0,'再試行しない');
   return out;
 }
+// 公開AI方針のエラー応答は本文が停止しても受信済みのHTTP状態を失わない。
+async function stalledBody(status,policy,peer='93.184.216.34'){
+  const https=require('node:https'),{EventEmitter}=require('node:events');
+  const original=https.request,controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),80);
+  let attempts=0;
+  https.request=(_options,onResponse)=>{
+    attempts++;
+    const req=new EventEmitter();
+    req.destroy=()=>{};
+    req.end=()=>onResponse(Object.assign(new EventEmitter(),{
+      statusCode:status,headers:{},socket:{remoteAddress:peer},destroy(){},resume(){}
+    }));
+    return req;
+  };
+  try{
+    return await hooks.fetchValidatedTextResponseV1_(origin+'/llms.txt',{
+      signal:controller.signal,policyStatusOnly:policy,
+      dnsLookup:(_host,_options,cb)=>cb(null,[{address:'93.184.216.34',family:4}])
+    });
+  }finally{
+    clearTimeout(timer);
+    https.request=original;
+    assert.equal(attempts,1);
+  }
+}
 (async()=>{
+  for(const status of [404,410,403,429,503]){
+    const result=await stalledBody(status,true);
+    assert.equal(result.status,status);
+    assert.equal(result.ok,false);
+  }
+  await assert.rejects(stalledBody(200,true),/request_aborted/);
+  await assert.rejects(stalledBody(404,false),/request_aborted/);
+  await assert.rejects(stalledBody(404,true,'127.0.0.1'),/connected_peer_mismatch/);
+
   for(const [body,status,redirect,expected] of [['# Heading',200,false,true],['# Heading',200,true,false],
     ['# Heading'+' '.repeat(120000),200,false,false],['# Error',200,false,false],['',404,false,true],['',403,false,false]]){
     const result=await observe(8000,0,null,status,body,redirect);
