@@ -7428,6 +7428,7 @@ function addDiscoverSubpageCandidate(map, rawUrl, source, origin, reason, source
       label: label.slice(0, 120),
       navigationScope: rawUrl.navigationScope === true,
       footerScope: rawUrl.footerScope === true,
+      ...(source === 'footer' && rawHref === url && rawUrl.namedMenuCompany ? { namedMenuCompany:rawUrl.namedMenuCompany, menuTarget:url } : {}),
       sourceEntryUrl: String(rawUrl.sourceEntryUrl || '')
     }
     : null;
@@ -8414,6 +8415,30 @@ async function collectDiscoverLinksFromPage(page) {
       footerAnchors.push(anchor);
     });
     const footerLinks = footerAnchors.map(linkFrom).filter(x => x.href);
+    // 非セマンティックな上部メニューは、会社名を明示したトップで
+    // 可視フッターと同じ会社概要を指す場合だけ補助根拠にする。探索先は増やさない。
+    if (location.protocol === 'https:' && location.pathname === '/' && !location.search && !location.hash) {
+      const headings = document.querySelectorAll('h1');
+      const title = clean(document.title).normalize('NFKC').split('|');
+      const heading = headings.length === 1 && visibleLegacy(headings[0]) && clean(headings[0].innerText).normalize('NFKC');
+      const match = heading && heading.match(/^[^|]+\|\s*((?:株式会社|合同会社|有限会社)[^|()\s]{2,60})(?:\([一-龥ァ-ヶ]{2,15}:[0-9A-Z]{4}\))?$/);
+      if (match && title.length === 2 && title[0].trim() && title[1].trim() === nameCore(match[1]) &&
+          !/導入事例|代理店|加盟店|親会社|販売店|グループ会社|提携先/.test(title[0]+heading)) {
+        const topLinks = legacyAnchors.filter(a => {
+          if (!/^(会社概要|企業概要)$/.test(clean(a.textContent)) || !visibleLegacy(a) ||
+              a.closest('footer,[role="contentinfo"],article,main,aside,[role="main"]') || footerScope(a)) return false;
+          const menu = a.closest('ul,ol'), y = a.getBoundingClientRect().top + scrollY;
+          return menu && y >= 0 && y < innerHeight / 3 &&
+            Array.from(menu.querySelectorAll('li a[href],li button')).filter(visibleLegacy).length >= 3;
+        });
+        if (topLinks.length === 1) {
+          for (const link of footerLinks) {
+            if (link.footerScope && link.visible && link.href === topLinks[0].href && link.text === clean(topLinks[0].innerText))
+              link.namedMenuCompany = match[1];
+          }
+        }
+      }
+    }
     return { allLinks: allLinks.slice(0, 500), operatorRelationLinks, htmlSitemapLinks, navLinks, footerLinks };
   }).catch(() => ({ allLinks: [], operatorRelationLinks: [], htmlSitemapLinks: [], navLinks: [], footerLinks: [] }));
 }
@@ -12455,12 +12480,23 @@ function isCorroboratedCorporateSameOriginCompanyProfileRelationV1_(candidate, o
     // individual service/store path, stale run, or one overlapping landmark.
     const run = String(opts.sourceRunId || '');
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(run) ||
-        candidate.sourceRunId !== run || !normalizeSubpageJsonLdText(identity.address) || !navWitness) return false;
+        candidate.sourceRunId !== run || !normalizeSubpageJsonLdText(identity.address)) return false;
     try {
       const entry = new URL(opts.entryKey), discoveredEntry = new URL(candidate.entryKey);
       if (entry.protocol !== 'https:' || entry.origin !== sourceOrigin || entry.pathname !== '/' || entry.search || entry.hash ||
           entry.username || entry.password || discoveredEntry.href !== entry.href) return false;
       const scoped = witnesses.filter(w => isCompanyWitness(w) && w.sourceEntryUrl === entry.href);
+      if (!navWitness) {
+        const name = normalizeSubpageJsonLdText(identity.companyName).normalize('NFKC').replace(/\s+/g,'');
+        const headings = opts.profileHeadings;
+        const target = new URL(candidateUrl);
+        return !!name && Array.isArray(headings) && headings.length === 1 &&
+          [name+'会社情報',name+'会社概要'].includes(normalizeSubpageJsonLdText(headings[0]).normalize('NFKC').replace(/\s+/g,'')) &&
+          identity.sourceUrl === candidateUrl && !target.search && !target.hash && !target.username && !target.password &&
+          isCompanyProfileRouteV1_(candidatePath) && candidate.sources?.includes('htmlSitemap') &&
+          scoped.some(w => w.source === 'footer' && w.footerScope === true && w.menuTarget === candidateUrl &&
+            w.namedMenuCompany === name && /^(会社概要|企業概要)$/.test(w.label));
+      }
       return scoped.some(w => w.source === 'nav' && w.navigationScope === true && w.footerScope !== true) &&
         scoped.some(w => w.source === 'footer' && w.footerScope === true); // A separate top-nav witness prevents double-counting footer/nav.
     } catch (_) { return false; }
@@ -12474,6 +12510,7 @@ function buildObservedCompanyProfileRelationEvidenceV1_(candidate, page, identit
     siteMode,
     sourceRunId: context.sourceRunId,
     entryKey: context.entryKey,
+    profileHeadings: page && page.h1Texts,
     currentRunFetched: !!(page && page.ok === true),
     companyProfileScope: !!(identity && identity.scope === 'company_profile_page'),
     observedIdentity: identity || null,

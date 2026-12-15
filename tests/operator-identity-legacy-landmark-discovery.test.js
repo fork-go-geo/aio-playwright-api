@@ -18,6 +18,28 @@ const h=runtime.exports.__lightBudgetTestHooks;
  const browser=await chromium.launch({headless:true});const page=await browser.newPage();let markup='',requests=0;
  await page.route('**/*',route=>{requests++;return route.request().isNavigationRequest()?route.fulfill({status:200,contentType:'text/html',body:markup}):route.abort();});
  async function inspect(html,entry='https://www.epson.jp/') {markup=html;await page.goto(entry);const before=requests;const links=await h.collectDiscoverLinksFromPage(page);assert.equal(requests,before,'discovery adds no fetch');return links;}
+ {
+  const origin='https://brand.fixture.invalid',entryKey=origin+'/',sourceRunId='11111111-1111-4111-8111-111111111111';
+  const target=origin+'/company',link='<a href="/company">会社概要</a>';
+  const menu='<ul><li><button>製品</button></li><li><button>価格</button></li><li>'+link+'</li></ul>';
+  const markup='<meta charset="utf-8"><title>製品｜架空</title><h1>製品｜株式会社架空</h1>'+menu+'<footer>'+link+'</footer>';
+  const profile={sourceUrl:target,observed:true,scope:'company_profile_page',companyName:'株式会社 架空',address:'東京都千代田区千代田1-1'};
+  async function check(html,patch={},data={},headings=['株式会社架空 会社情報']){
+   const links=await inspect(html,entryKey);
+   const map=new Map();
+   h.addDiscoverSubpageCandidate(map,target,'htmlSitemap',origin,'',{});
+   links.footerLinks.forEach(l=>h.addDiscoverSubpageCandidate(map,l,'footer',origin,'',{}));
+   const candidate={...Array.from(map.values())[0],entryKey,sourceRunId,...patch};
+   return h.buildObservedCompanyProfileRelationEvidenceV1_(candidate,{ok:true,h1Texts:headings},{...profile,...data},'saas',{entryKey,sourceRunId});
+  }
+  assert.ok(await check(markup));
+  for(const invalid of [markup.replace(menu,''),markup.replace('<ul>','<ul hidden>'),markup.replace('製品｜架空','製品｜別社'),
+    markup.replace('製品｜株式会社','販売店｜株式会社'),markup.replace('/company','/other'),markup.replace(menu,'<footer>'+menu+'</footer>')])
+    assert.equal(await check(invalid),null);
+  for(const patch of [{sources:['footer']},{sourceRunId:'other'},{entryKey:entryKey+'service/'}])assert.equal(await check(markup,patch),null);
+  for(const patch of [{companyName:'株式会社別社'},{address:''},{conflict:true}])assert.equal(await check(markup,{},patch),null);
+  assert.equal(await check(markup,{},{},['株式会社別社 会社情報']),null);
+ }
  for(const name of ['root','products']) {
   const links=await inspect(fs.readFileSync(path.join(__dirname,'fixtures/operator-legacy-'+name+'-actual.html'),'utf8'),'https://www.epson.jp/'+(name==='root'?'':'products/'));
   const nav=links.navLinks.find(x=>x.href==='https://www.epson.jp/corporate/'),footer=links.footerLinks.find(x=>x.href==='https://www.epson.jp/corporate/');
