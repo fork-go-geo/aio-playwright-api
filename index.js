@@ -18240,6 +18240,7 @@ async function observeCoverageObservationV2Candidates_(context, urls, lightBudge
         rows.push({checked:false, attempted:false, renderComplete:false, frameComplete:false, failureKind:'timeout'});
         continue;
       }
+      const endAt = Date.now() + timeout;
       candidate = await context.newPage();
       const response = await candidate.goto(url, { waitUntil: 'domcontentloaded', timeout });
       const status = response && typeof response.status === 'function' ? response.status() : null;
@@ -18248,7 +18249,15 @@ async function observeCoverageObservationV2Candidates_(context, urls, lightBudge
         rows.push({ checked:false, attempted:true, renderComplete:false, frameComplete:false,
           failureKind:coverageObservationV2FailureKind_(String(status)), rateLimited:status===429 });
       }
-      else rows.push(await readCoverageObservationV2Page_(candidate));
+      else {
+        // 初期DOM直後の遅延差し込みを、同じページ・同じ時間枠で待つ。
+        const settle = Math.min(1500,endAt-Date.now(),getLightBudgetRemainingMs_(lightBudget,LIGHT_CORE_RESPONSE_RESERVE_MS));
+        if (settle >= 500 && typeof candidate.waitForLoadState === 'function') {
+          await candidate.waitForLoadState('networkidle',{timeout:settle}).catch(()=>{});
+        }
+        if (typeof candidate.url === 'function' && new URL(candidate.url()).origin !== new URL(url).origin) throw new Error('redirect_origin_mismatch');
+        rows.push(await readCoverageObservationV2Page_(candidate));
+      }
     } catch (error) {
       rows.push({ checked: false, attempted: true, renderComplete: false, frameComplete: false,
         failureKind: coverageObservationV2FailureKind_(error && (error.message || error)) });
