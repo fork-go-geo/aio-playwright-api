@@ -65,6 +65,12 @@ const policy=()=>Object.assign(hooks.buildAiPolicyTrustSignalV1_(origin,{robots:
   assert.equal(paths.length,5);
   assert.equal(result.sitemapDiscovery.exists,status===404?false:null);
   assert.equal(result.sitemapDiscovery.checked,status===404);
+  const xmlMissing=new Map(paths.slice(0,3).map(url=>[url,response(404)]));
+  paths.length=0;
+  result=await context.collectLightPostCoverageSupplementals_(page,entry,{aiPolicy:plain,sourceRunId:run,xmlMissing});
+  assert.equal(paths.length,2);
+  assert.equal(result.sitemapDiscovery.responses.length,5);
+  assert.equal(result.sitemapDiscovery.exists,status===404?false:null);
  }
  // 外側deadlineが切れても開始済みURL/robots根拠は保持し、遅延成功を採用しない。
  context.LIGHT_SITEMAP_DISCOVERY_MAX_MS=80;context.LIGHT_POST_COVERAGE_MIN_BUDGET_MS=1;

@@ -33,11 +33,14 @@ assert.equal(extract(profile.replace('>本店<','>支店<')).hasOperatorInfo,fal
 assert.equal(extract(profile.replace('>本店<','>本店営業時間<')).hasOperatorInfo,false);
 const $=cheerio.load(home);
 const links=$('nav a[href],header a[href]').toArray().filter(a=>$(a).text().trim()==='会社概要').map(a=>({nav:true,text:'会社概要',href:new URL($(a).attr('href'),origin).href,sourceEntryUrl:origin+'/'}));
-h.mock(async url=>({ok:url===origin+'/sitemap/',status:url===origin+'/sitemap/'?200:404,url,headers:{get:()=> 'text/html'},text:async()=>map}));
+links.push({href:origin+'/sitemap/',text:'サイトマップ'});
+const requests=[];
+h.mock(async url=>(requests.push(url),{ok:url===origin+'/sitemap/',status:url===origin+'/sitemap/'?200:404,url,headers:{get:()=> 'text/html'},text:async()=>map}));
 (async()=>{
  const ctx={};
  const result=await h.collectHtmlSitemapCoverageSignalV1_(origin+'/',{evaluate:async()=>links},1000,null,ctx);
  assert.equal(result.hasHtmlSitemap,true);
+ assert.deepEqual(requests,[origin+'/sitemap/']);
  const discover=profileContext=>h.discoverSubpageCandidatesLightData_(origin+'/',origin,20,{profileContext,siteMode:'corporate',sourceRunId:'run'});
  const d=await discover(ctx);
  assert.equal(d.operatorIdentityCandidates[0]?.url,origin+path);

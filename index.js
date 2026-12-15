@@ -8118,6 +8118,12 @@ async function collectDiscoverSitemapCandidates(origin, candidateMap, sourceSumm
   const roots = ['/sitemap.xml', '/sitemap_index.xml', '/sitemap-index.xml'].map(path => origin.replace(/\/$/, '') + path);
   for (const sitemapUrl of roots) {
     const rootRes = await fetchDiscoverSubpageText(sitemapUrl, 8000, opts.executionAuth || null);
+    // 同一実行・同一URLで確定した不在だけを後段のXML確認に再利用する。
+    if (opts.profileContext && !opts.executionAuth && rootRes.finalUrl === sitemapUrl &&
+        (rootRes.status === 404 || rootRes.status === 410)) {
+      const cache = opts.profileContext.xmlMissing || (opts.profileContext.xmlMissing = new Map());
+      cache.set(sitemapUrl, rootRes);
+    }
     if (!rootRes.ok) {
       errors.push({ source: 'sitemap', message: `${sitemapUrl}: ${rootRes.status || rootRes.error || 'fetch_failed'}` });
       continue;
@@ -17435,7 +17441,12 @@ async function collectHtmlSitemapCoverageSignalV1_(pageUrl, page, timeoutMs = 45
       return { url, status:null, text:'', contentType:'', errorMessage:String(error && (error.message || error) || '').slice(0, 180) };
     } finally { if (timer) clearTimeout(timer); }
   };
-  const observations = await Promise.all(urls.map(fetchOne));
+  // 公開リンクのある標準パスを優先。確認できたら他の推測パスへ送信しない。
+  const first = standard.find(url => linkedUrls.includes(url));
+  const observations = first ? [await fetchOne(first)] : [];
+  if (!first || !buildHtmlSitemapCoverageSignalV1_(origin, observations).hasHtmlSitemap) {
+    observations.push(...await Promise.all(urls.filter(url => url !== first).map(fetchOne)));
+  }
   const result = buildHtmlSitemapCoverageSignalV1_(origin, observations, { pageLinkCandidateCount:linkedUrls.length });
   // 同一実行のトップナビと検証済みサイトマップで一致する会社概要だけを退避する。
   const found = observations.find(item => item.url === result.matchedUrl && item.finalUrl === item.url);
@@ -22792,8 +22803,11 @@ async function collectLightPostCoverageSupplementals_(page, finalUrl, options = 
       const pageDefaults = reuseRobots && !priorRobots.sitemapUrls.length && !options.executionAuth &&
         priorRobots.httpStatus === 200 &&
         page && page.request && typeof page.request.get === 'function';
+      const fetchXml = reuseRobots && !pageDefaults
+        ? (url, ms) => fetchDiscoverSubpageText(url, ms, options.executionAuth || null) : fetchTextWithPageRequest;
+      const missing = !options.executionAuth && options.xmlMissing;
       return discoverSitemapFromOrigin_(origin,
-        reuseRobots && !pageDefaults ? (url, ms) => fetchDiscoverSubpageText(url, ms, options.executionAuth || null) : fetchTextWithPageRequest,
+        (url, ms) => (missing && missing.get(url)) || fetchXml(url, ms),
         { timeoutMs, deadlineAt:Date.now() + Math.max(1, timeoutMs - 50), progress:sitemapProgress, parallelDeclared:true, sameOriginOnly:true,
           robots:reuseRobots ? { ok:priorRobots.httpStatus === 200, status:priorRobots.httpStatus, sitemapUrls:priorRobots.sitemapUrls } : null });
     },
@@ -27965,7 +27979,7 @@ async function scrapeOnce(req, res, lightBudget = null, scrapeOptions = {}) {
       const postCoverageSupplementals = await collectLightPostCoverageSupplementals_(page, finalUrl || urlToFetch, {
         lightBudget: signalsFirstLight ? lightBudget : null,
         aiPolicy:geoSignalsV1 && geoSignalsV1.trustSignals && geoSignalsV1.trustSignals.aiPolicy,
-        sourceRunId:runId, executionAuth,
+        sourceRunId:runId, executionAuth, xmlMissing:profileContext.xmlMissing,
         shouldCollectProductSpec: !balancedShortFastResponse,
         hasProductJsonLd: !!(geoSignalsV1 && geoSignalsV1.structuredData && geoSignalsV1.structuredData.hasProductJsonLd)
       });
