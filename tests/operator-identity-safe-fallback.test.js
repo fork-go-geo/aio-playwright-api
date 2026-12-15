@@ -134,3 +134,15 @@ console.log(JSON.stringify({
   assert.equal(JSON.stringify(res).includes('<html>test</html>'),false);
  }
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+(async()=>{
+ const url='https://fixture.example.test/company/';
+ for(const kind of ['exact','redirect','auth','different']){
+  const profileHtml={url:kind==='different'?url+'extra/':url};
+  const fetchImpl=async target=>kind==='redirect'&&target===url
+    ?{status:302,headers:{location:url+'next/'}}
+    :{status:200,ok:true,headers:{'content-type':'text/html'},text:'<main>会社概要</main>'};
+  await hooks.fetchSubpageHtmlLightUrls_([url],{fetchImpl,profileHtml,executionAuth:kind==='auth'?{}:undefined});
+  assert.equal(!!profileHtml.html,kind==='exact',kind);
+ }
+})().catch(e=>{console.error(e);process.exitCode=1;});

@@ -14051,9 +14051,11 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
           operatorPolicyContextV1: operatorCandidate.operatorPolicyContextV1
         };
         let operatorPage = htmlPages.find(page => page.url === operatorCandidate.url && isDeniedSubpageV1_(page)) || null;
-        if (profileHtml && profileHtml.html && profileHtml.url === operatorCandidate.url &&
+        // 許可設定と実際の転送を区別。保存時に転送なし・公開200を確認済み。
+        if (!operatorPage && profileHtml && profileHtml.html && profileHtml.url === operatorCandidate.url &&
+            new URL(profileHtml.url).origin === normalized.origin &&
             operatorProbeSourceType === 'company_profile' && !operatorCandidate.operatorPolicyContextV1 &&
-            !operatorOptions.allowExplicitExternalCompanyRedirect && !allowExplicitOperatorHttpsDowngradeRecovery &&
+            !allowExplicitOperatorHttpsDowngradeRecovery &&
             htmlPages.some(p => p && p.ok && p.url === profileHtml.url && p.finalUrl === profileHtml.url)) {
           try {
             operatorPage = parseSubpageJsonLdLightHtml(profileHtml.url, profileHtml.url, 200, profileHtml.html, siteMode, operatorOptions);
