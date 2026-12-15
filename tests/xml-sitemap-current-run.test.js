@@ -17,6 +17,31 @@ const policy=()=>Object.assign(hooks.buildAiPolicyTrustSignalV1_(origin,{robots:
  const nonXml=await context.discoverSitemapFromOrigin_(origin,async url=>url.endsWith('sitemap.xml')?response(200,'<html>not sitemap</html>'):response(404));assert.equal(nonXml.exists,false);assert.equal(nonXml.httpStatus,null);
  const boundary=await context.discoverSitemapFromOrigin_(origin,async()=>{await new Promise(resolve=>setTimeout(resolve,10));return response(404);},{robots:response(404),deadlineAt:Date.now()+5});assert.equal(boundary.exists,null,'途中404のdeadline到達で未取得候補を不在と扱わない');
  const missing=await context.discoverSitemapFromOrigin_(origin,async()=>response(404));assert.equal(missing.exists,false);assert.equal(missing.checked,true);
+ context.buildAiPolicyTrustSignalV1_=hooks.buildAiPolicyTrustSignalV1_;
+ for(const kind of ['valid','run','entry','auth','denied','html','redirect','invalid','missing','llms','foreign','empty']){
+  const current=Object.assign(hooks.buildAiPolicyTrustSignalV1_(origin,{
+   robots:kind==='denied'?response(403):{errorMessage:'request_aborted'},
+   llmsTxt:kind==='llms'?{errorMessage:'request_aborted'}:response(404),llmsFullTxt:response(410)
+  }),{sourceRunId:run,sourceEntryUrl:entry});
+  if(kind==='foreign')current.robots.sourceUrl='https://other.example/robots.txt';
+  let calls=0;
+  context.safePageRequestGetV1_=async(page,url)=>{
+   if(!url.endsWith('/robots.txt'))return {ok:()=>false,status:()=>404};
+   calls++;
+   return {ok:()=>kind!=='missing',status:()=>kind==='missing'?404:200,url:()=>kind==='redirect'?origin+'/other':url,
+    headers:()=>({'content-type':kind==='html'?'text/html':'text/plain; charset=utf-8'}),
+    text:async()=>kind==='empty'?'':kind==='invalid'?'<html>error</html>':'User-agent: GPTBot\nAllow: /'};
+  };
+  await context.collectLightPostCoverageSupplementals_({},kind==='entry'?origin+'/other':entry,{
+   aiPolicy:current,sourceRunId:kind==='run'?'other':run,executionAuth:kind==='auth'?{scope:'test'}:null});
+  assert.equal(calls,1,kind);
+  assert.equal(current.robotsRecovery==='sitemap_after_timeout',kind==='valid',kind);
+  if(kind==='valid'){
+   assert.equal(current.robotsAiBotHints,true);
+   assert.equal(current.observationComplete,true);
+   assert.equal(current.llmsFullTxt.httpStatus,410);
+  }
+ }
  const requests=[],auth={scope:'test'};let pageCalls=0;
  context.fetchDiscoverSubpageText=async(url,ms,a)=>{requests.push(url);assert(ms<=10000);assert.equal(a,auth);return response(200,'<urlset></urlset>');};
  context.safePageRequestGetV1_=async(page,url)=>{pageCalls++;const r=response(url.endsWith('robots.txt')?404:200,'<urlset></urlset>');return {ok:()=>r.ok,status:()=>r.status,headers:()=>({}),text:async()=>r.text};};

@@ -23097,6 +23097,7 @@ async function collectLightPostCoverageSupplementals_(page, finalUrl, options = 
   const hasProductJsonLd = options && options.hasProductJsonLd === true;
   if (lightBudget) lightBudget.activeStage = 'post_coverage_supplemental';
 
+  let recoveredPolicy = null;
   const sitemapProgress = {};
   const sitemapTask = await runLightSupplementalBudgetTask_(
     lightBudget,
@@ -23108,11 +23109,11 @@ async function collectLightPostCoverageSupplementals_(page, finalUrl, options = 
       if (!origin) return buildLightSitemapDiscoveryUnavailable_('not_checked');
       const policy = options.aiPolicy;
       const priorRobots = policy && policy.robots;
-      const reuseRobots = policy && policy.authority === 'cloud_run_geoSignalsV1_trustSignals_aiPolicy_v1' &&
+      const samePolicy = policy && policy.authority === 'cloud_run_geoSignalsV1_trustSignals_aiPolicy_v1' &&
         String(options.sourceRunId || '') !== '' && policy.sourceRunId === options.sourceRunId &&
         policy.sourceEntryUrl === String(finalUrl || '') && policy.sourceUrl === origin && priorRobots &&
-        priorRobots.sourceUrl === `${origin}/robots.txt` && priorRobots.checked === true &&
-        !priorRobots.fetchError && priorRobots.timeout !== true && priorRobots.serverError !== true &&
+        priorRobots.sourceUrl === `${origin}/robots.txt` && priorRobots.checked === true;
+      const reuseRobots = samePolicy && !priorRobots.fetchError && priorRobots.timeout !== true && priorRobots.serverError !== true &&
         (priorRobots.httpStatus === 200 || priorRobots.httpStatus === 404 || priorRobots.httpStatus === 410) &&
         Array.isArray(priorRobots.sitemapUrls);
       const fetchTextWithPageRequest = async (targetUrl, requestTimeoutMs = timeoutMs) => {
@@ -23125,7 +23126,24 @@ async function collectLightPostCoverageSupplementals_(page, finalUrl, options = 
           const headers = response && typeof response.headers === 'function' ? response.headers() : {};
           const contentType = String((headers && (headers['content-type'] || headers['Content-Type'])) || '');
           if (!response || !response.ok()) return { ok: false, status, text: '', contentType };
-          const text = String(await response.text() || '').slice(0, 120000);
+          const body = String(await response.text() || '');
+          const text = body.slice(0, 120000);
+          // 同じ診断でXML探索が取得したrobots本文を使用。HTTPステータスだけでは補完しない。
+          if (samePolicy && !options.executionAuth && /^https:\/\//.test(origin) &&
+              /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(options.sourceRunId) &&
+              priorRobots.status === 'timeout' && priorRobots.timeout === true &&
+              priorRobots.httpStatus == null && targetUrl === priorRobots.sourceUrl && status === 200 &&
+              typeof response.url === 'function' && response.url() === targetUrl &&
+              /^text\/plain(?:;|$)/i.test(contentType) && body.length <= 120000 && !/[<>]/.test(body) &&
+              /^[ \t]*User-agent[ \t]*:[ \t]*(?:\*|[a-z_-]+)[ \t]*(?:#.*)?\r?$/im.test(body) &&
+              [policy.llmsTxt, policy.llmsFullTxt].every((row,i) => row && row.checked === true &&
+                row.sourceUrl === origin + (i ? '/llms-full.txt' : '/llms.txt') && row.status === 'not_found' &&
+                !row.fetchError && [404,410].includes(row.httpStatus))) {
+            recoveredPolicy = Object.assign(buildAiPolicyTrustSignalV1_(origin, {
+              robots:{ok:true,status,text,contentType},
+              llmsTxt:{status:policy.llmsTxt.httpStatus}, llmsFullTxt:{status:policy.llmsFullTxt.httpStatus}
+            }), {sourceRunId:policy.sourceRunId,sourceEntryUrl:policy.sourceEntryUrl,robotsRecovery:'sitemap_after_timeout'});
+          }
           return { ok: true, status, text, contentType };
         } catch (e) {
           return { ok: false, status: null, text: '', contentType: '', errorMessage: String(e && (e.message || e) || '').slice(0, 160) };
@@ -23172,6 +23190,9 @@ async function collectLightPostCoverageSupplementals_(page, finalUrl, options = 
         minimumMs: LIGHT_POST_COVERAGE_MIN_BUDGET_MS
       }
     );
+  }
+  if (sitemapTask.state === 'completed' && recoveredPolicy && sitemapDiscovery.robotsHttpStatus === 200) {
+    Object.assign(options.aiPolicy, recoveredPolicy);
   }
   return {
     sitemapDiscovery,
