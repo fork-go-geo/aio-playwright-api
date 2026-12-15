@@ -5480,6 +5480,22 @@ function detectBreadcrumbUiFromCheerio_($, currentUrl) {
     : { hasBreadcrumbUi: false, source: 'not_observed', element: null };
 }
 
+// Keep inline Schema.org declarations separate from JSON-LD and visible UI.
+function inlineBreadcrumbFormat_(nodes) {
+  const schema = /^https?:\/\/schema\.org\/BreadcrumbList$/;
+  for (const n of nodes) {
+    if (n.scope && n.item.split(/\s+/).some(t => schema.test(t))) return 'microdata';
+    for (const t of n.type.split(/\s+/)) {
+      if (schema.test(t)) return 'rdfa';
+      if (t === 'BreadcrumbList' && /^https?:\/\/schema\.org\/?$/.test(n.vocab)) return 'rdfa';
+      const curie = /^([\w-]+):BreadcrumbList$/.exec(t);
+      if (curie && n.prefix.split(/\s+/).some((key,i,parts) =>
+        key === curie[1]+':' && /^https?:\/\/schema\.org\/?$/.test(parts[i+1]))) return 'rdfa';
+    }
+  }
+  return null;
+}
+
 function parseSubpageJsonLdLightHtml(url, finalUrl, status, html, siteMode, opts = {}) {
   const $ = cheerio.load(String(html || ''));
   const title = normalizeSubpageJsonLdText($('title').first().text()).slice(0, 180);
@@ -5690,6 +5706,13 @@ function parseSubpageJsonLdLightHtml(url, finalUrl, status, html, siteMode, opts
     h1Count: $('h1').length,
     h1Texts,
     jsonldTypes: uniqueTypes,
+    inlineBreadcrumbFormat: inlineBreadcrumbFormat_($('[itemtype*="BreadcrumbList"],[typeof*="BreadcrumbList"]').toArray()
+      .filter(el => { for (let p = el.parent; p; p = p.parent) if (p.name === 'template' || p.name === 'noscript') return false; return true; })
+      .map(el => ({
+        scope: $(el).is('[itemscope]'), item: $(el).attr('itemtype') || '',
+        type: $(el).attr('typeof') || '', vocab: $(el).closest('[vocab]').attr('vocab') || '',
+        prefix: $(el).closest('[prefix]').attr('prefix') || ''
+      }))),
     jsonldScanAttempted: true,
     // Only an empty, healthy HTML scan authorizes a new absence claim.
     // Existing type traversal can truncate nested JSON-LD and is not completion proof.
@@ -6863,6 +6886,13 @@ async function fetchSubpagePlaywrightScopedLightOnce_(url, opts = {}) {
         metaDescription,
         h1Texts: pickText('h1').slice(0, 5),
         h2Sample: pickText('h2').slice(0, 5),
+        inlineBreadcrumbNodes: Array.from(document.querySelectorAll('[itemtype*="BreadcrumbList"],[typeof*="BreadcrumbList"]')).slice(0,50)
+          .filter(el => !el.closest('template,noscript'))
+          .map(el => ({
+            scope: el.hasAttribute('itemscope'), item: el.getAttribute('itemtype') || '',
+            type: el.getAttribute('typeof') || '', vocab: el.closest('[vocab]')?.getAttribute('vocab') || '',
+            prefix: el.closest('[prefix]')?.getAttribute('prefix') || ''
+          })),
         jsonldTypes: Array.from(new Set(jsonldTypes.filter(Boolean))).slice(0, 50),
         hasBreadcrumbUi,
         breadcrumbUiSource,
@@ -7034,6 +7064,7 @@ async function fetchSubpagePlaywrightScopedLightOnce_(url, opts = {}) {
       h1Texts: Array.isArray(observed.h1Texts) ? observed.h1Texts.slice(0, 5) : [],
       h2Sample: Array.isArray(observed.h2Sample) ? observed.h2Sample.slice(0, 5) : [],
       jsonldTypes: uniqueTypes,
+      inlineBreadcrumbFormat: inlineBreadcrumbFormat_(observed.inlineBreadcrumbNodes || []),
       jsonLdCount: uniqueTypes.length,
       jsonldTypeCounts,
       hasBreadcrumbJsonLd: lowerTypes.has('breadcrumblist'),
@@ -8965,6 +8996,13 @@ async function fetchSubpageJsonLdLightOnce_(url, opts = {}) {
         h1Texts,
         h2Sample,
         jsonldTexts,
+        inlineBreadcrumbNodes: queryAllDeep('[itemtype*="BreadcrumbList"],[typeof*="BreadcrumbList"]', {maxNodes: 50})
+          .filter(el => !el.closest('template,noscript'))
+          .map(el => ({
+            scope: el.hasAttribute('itemscope'), item: el.getAttribute('itemtype') || '',
+            type: el.getAttribute('typeof') || '', vocab: el.closest('[vocab]')?.getAttribute('vocab') || '',
+            prefix: el.closest('[prefix]')?.getAttribute('prefix') || ''
+          })),
         hasMain: mainCandidates.length > 0,
         hasMainLandmark: mainCandidates.length > 0,
         hasBreadcrumbUi,
@@ -9033,6 +9071,7 @@ async function fetchSubpageJsonLdLightOnce_(url, opts = {}) {
       h1Texts: Array.isArray(observed && observed.h1Texts) ? observed.h1Texts.slice(0, 5) : [],
       h2Sample: Array.isArray(observed && observed.h2Sample) ? observed.h2Sample.slice(0, 5) : [],
       jsonldTypes: uniqueTypes,
+      inlineBreadcrumbFormat: inlineBreadcrumbFormat_(observed.inlineBreadcrumbNodes || []),
       jsonLdCount: Array.isArray(observed && observed.jsonldTexts) ? observed.jsonldTexts.length : uniqueTypes.length,
       jsonldTypeCounts,
       breadcrumbListCount: Number(jsonldTypeCounts.BreadcrumbList || 0),
@@ -9137,6 +9176,7 @@ function compactSubpageJsonLdObservation_(page) {
     h1Count: Number(page && page.h1Count || 0),
     h1Texts: Array.isArray(page && page.h1Texts) ? page.h1Texts.slice(0, 5) : [],
     jsonldTypes: Array.isArray(page && page.jsonldTypes) ? page.jsonldTypes.slice(0, 50) : [],
+    inlineBreadcrumbFormat: page && page.ok === true ? page.inlineBreadcrumbFormat || null : null,
     jsonldScanAttempted: page && typeof page.jsonldScanAttempted === 'boolean' ? page.jsonldScanAttempted : null,
     jsonldScanComplete: page && page.ok === true && typeof page.jsonldScanComplete === 'boolean' ? page.jsonldScanComplete : null,
     jsonldParseErrors: page && Number.isInteger(page.jsonldParseErrors) ? page.jsonldParseErrors : null,
@@ -9721,6 +9761,7 @@ function buildCoverageSignalsV1FromSubpageObservation_(payload) {
         title: normalizeSubpageJsonLdText(page.title).slice(0, 180),
         h1: normalizeSubpageJsonLdText(h1Texts[0] || ''),
         hasH1: Number(page.h1Count || 0) > 0 || h1Texts.length > 0,
+        inlineBreadcrumbFormat: page.inlineBreadcrumbFormat || null,
         hasBreadcrumbList: hasBreadcrumbList(page),
         hasBreadcrumbUi: hasBreadcrumbUi(page),
         hasNavElement: typeof page.hasNavElement === 'boolean' ? page.hasNavElement : null,
@@ -10222,6 +10263,7 @@ function buildSubpageSignalsV1FromSubpageObservation_(payload) {
         jsonLdTypes,
         jsonLdCount: Number(page.jsonLdCount || page.jsonldCount || page.deepJsonLdScriptCount || jsonLdTypes.length || 0),
         hasJsonLd: page.hasJsonLd === true || jsonLdTypes.length > 0,
+        inlineBreadcrumbFormat: page.inlineBreadcrumbFormat || null,
         jsonldScanAttempted: typeof page.jsonldScanAttempted === 'boolean' ? page.jsonldScanAttempted : null,
         jsonldScanComplete: typeof page.jsonldScanComplete === 'boolean' ? page.jsonldScanComplete : null,
         jsonldParseErrors: Number.isInteger(page.jsonldParseErrors) ? page.jsonldParseErrors : null,
