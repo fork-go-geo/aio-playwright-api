@@ -43,6 +43,7 @@ const cases = [];
     await check('FAQ chrome is excluded from non-semantic content', '<header><h2>よくある質問</h2><dl><dt>利用できますか？</dt><dd>はい</dd></dl></header><article><p>通常の本文です。</p></article>',(o,visits,all)=>{complete(o);assert.equal(all.faqObservationV2.value,false);});
     await check('hidden FAQ is excluded from non-semantic content', '<article><div hidden class="faq"><dl><dt>利用できますか？</dt><dd>はい</dd></dl></div><p>通常の本文です。</p></article>',(o,visits,all)=>{complete(o);assert.equal(all.faqObservationV2.value,false);});
     await check('FAQ link heading plus unrelated news list is not FAQ content', '<div class="content"><h3><a href="#faq">よくある質問</a></h3><dl><dt>2026年12月1日</dt><dd>お知らせ</dd></dl></div>',(o,visits,all)=>{assert.equal(all.faqObservationV2.entry.value,false);});
+    await check('multiple named regions with independent prose', '<div class="main-content"><p>説明</p></div><div class="main-content"><p>補足</p></div>',o=>{complete(o);assert.equal(o.mainContentSource||o.pageObservations[0].mainContentSource,'rendered_primary_content');});
     await check('semantic main stays complete', `<main>${body}</main>`, complete);
     await check('unique named main stays complete', `<div id="main-content">${body}</div>`, complete);
     await check('section body without main', body, (o, visits, all) => {

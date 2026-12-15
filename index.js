@@ -18123,7 +18123,7 @@ async function readCoverageObservationV2Page_(page) {
       const distinctServiceNodes = serviceNodes.filter(el=>!serviceNodes.some(other=>other!==el&&other.contains(el)));
       const serviceText = clean(distinctServiceNodes.map(el => el.innerText || '').join(' '));
       let servicePrimaryContent = null;
-      if (!mainElement && outerMains.length === 0) {
+      if (!mainElement) {
         // Reuse the rendered primary-message observer's content regions and
         // chrome-stripped body-child path. Do not promote its boolean/length
         // summary: measure this document's actual service content here.
@@ -18142,6 +18142,12 @@ async function readCoverageObservationV2Page_(page) {
         }).filter(el => {
           const prose = el.cloneNode(true);
           prose.querySelectorAll('a,button').forEach(node => node.remove());
+          // main候補が競合しても、各領域で独立した本文を確認できれば既存の合算を使う。
+          // 単なるコンテナ名と断片テキストだけでは判定しない。
+          if (outerMains.length > 1) {
+            const selector = 'p,li,dd,td,article,section,[role="article"]';
+            if (!prose.matches(selector) && !Array.from(prose.querySelectorAll(selector)).some(node => clean(node.textContent))) return false;
+          }
           return !el.matches('a,button') && clean(prose.textContent).length > 0;
         });
         const primaryRoot = document.createElement('div');
