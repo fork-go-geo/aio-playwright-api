@@ -54,6 +54,18 @@ const policy=()=>Object.assign(hooks.buildAiPolicyTrustSignalV1_(origin,{robots:
  const foreignOnly=policy();foreignOnly.robots.sitemapUrls=['https://other.example/sitemap.xml'];fetched.length=0;
  context.fetchDiscoverSubpageText=async(url)=>{fetched.push(url);return response(url.includes('other.example')?200:404,'<urlset></urlset>');};
  result=await context.collectLightPostCoverageSupplementals_({},entry,{lightBudget:hooks.createLightRequestBudget_(Date.now()),aiPolicy:foreignOnly,sourceRunId:run});assert.equal(result.sitemapDiscovery.exists,false);assert(!fetched.some(url=>url.includes('other.example')),'別origin宣言を対象サイトの陽性根拠へ流用しない');
+ // 公開ページの標準候補。全件404だけを不在とし、403は未確認のままにする。
+ const plain=policy();plain.robots.sitemapUrls=[];
+ for(const status of [404,403]){
+  const paths=[];
+  context.safePageRequestGetV1_=async(page,url)=>{paths.push(url);return {ok:()=>false,status:()=>status,headers:()=>({})};};
+  const page={request:{get(){}}};
+  result=await context.collectLightPostCoverageSupplementals_(page,entry,{aiPolicy:plain,sourceRunId:run});
+  assert.equal(new Set(paths).size,5);
+  assert.equal(paths.length,5);
+  assert.equal(result.sitemapDiscovery.exists,status===404?false:null);
+  assert.equal(result.sitemapDiscovery.checked,status===404);
+ }
  // 外側deadlineが切れても開始済みURL/robots根拠は保持し、遅延成功を採用しない。
  context.LIGHT_SITEMAP_DISCOVERY_MAX_MS=80;context.LIGHT_POST_COVERAGE_MIN_BUDGET_MS=1;
  let late;context.fetchDiscoverSubpageText=()=>new Promise(resolve=>{late=resolve;});

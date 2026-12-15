@@ -4510,6 +4510,29 @@ function extractLegalOperatorInfoFromHtml_(html, sourceUrl, meta = {}) {
 
     const operator = labelValueFromText(/販売業者|事業者名|運営会社|会社名|社名|名称|商号/i, 'operator');
     const labelledAddress = labelValueFromText(/本社所在地|本社事務所|本社|所在地|住所/i, 'address');
+    // 名称欄で法人格だけが改行前にある場合に限り、次の行までを社名とする。
+    if (sourceType === 'company_profile') {
+      const parts = String(operator.value || '').split(/\s*\|\|\s*/);
+      if (/^(株式会社|合同会社|有限会社)$/.test(parts[0])) {
+        operator.value = parts[1] && !/(株式会社|合同会社|有限会社|所在地|電話|〒)/.test(parts[1])
+          ? parts[0] + parts[1] : '';
+      }
+      // 名称と同じ会社概要表にある単一の本店欄だけを対象にする。
+      if (!labelledAddress.value && /^(?:株式会社|合同会社|有限会社).+/.test(operator.value)) {
+        const offices = [];
+        $('table').each((_, table) => {
+          const fields = $(table).find('tr').filter((_, tr) => $(tr).closest('table')[0] === table);
+          const cells = re => fields.filter((_, tr) => re.test($(tr).children('th').text().trim())).children('td');
+          const name = cells(/^(?:名称|商号|会社名|社名)$/);
+          if (name.length !== 1 || normalizeSubpageJsonLdText(name.text()) !== operator.value) return;
+          cells(/^本店(?:所在地)?$/).each((_, cell) => offices.push(normalizeSubpageJsonLdText($(cell).text())));
+        });
+        if (offices.length === 1 && /^[^\s]{1,18}(?:市|区|町|村).{1,55}(?:丁目|番地?|号|[0-9０-９][-－])[0-9０-９一二三四五六七八九十丁目番号地－-]*$/.test(offices[0])) {
+          labelledAddress.value = offices[0];
+          labelledAddress.label = '本店';
+        }
+      }
+    }
     // A company-profile heading may label a single name/postal-address block
     // instead of individual table cells. Keep both fields in that same block;
     // navigation, multiple entities and bare address prose remain ineligible.
@@ -5948,6 +5971,20 @@ async function resolveValidatedSubpageAddressV1_(hostname, opts = {}) {
   return { address: normalizeComparableIpAddressV1_(approved.address), family: Number(approved.family) || net.isIP(approved.address) };
 }
 
+// HTTP宣言を優先し、HTMLの先頭で明示された日本語の旧文字コードのみ補う。
+function decodePublicHtmlV1_(bytes, contentType) {
+  if (bytes[0]===0xef && bytes[1]===0xbb && bytes[2]===0xbf) return bytes.toString('utf8');
+  const header = String(contentType || '');
+  const charset = /\bcharset\s*=\s*["']?([\w-]+)/i;
+  const head = bytes.subarray(0,1024).toString('latin1').replace(/<!--[\s\S]*?-->/g,'');
+  const match = header.match(charset) || (head.match(/<meta\b[^>]*\bcharset\s*=[^>]*>/i) || [''])[0].match(charset);
+  if (match && /^(?:shift[-_]?jis|sjis|windows-31j|cp932|x-sjis|ms_kanji)$/i.test(match[1]) &&
+      (!header || /^(?:text\/html|application\/xhtml\+xml)\b/i.test(header))) {
+    try { return new TextDecoder('shift_jis', {fatal:true}).decode(bytes); } catch (_) {}
+  }
+  return bytes.toString('utf8');
+}
+
 // This request intentionally uses a custom DNS lookup. Node's http(s) client
 // connects to the address returned by this callback, rather than resolving the
 // hostname again. The observed peer is checked before its body is consumed.
@@ -6021,7 +6058,7 @@ async function requestValidatedSubpageHtmlV1_(target, opts = {}) {
           status: Number(response.statusCode || 0),
           ok: Number(response.statusCode || 0) >= 200 && Number(response.statusCode || 0) < 300,
           headers: response.headers || {},
-          text: Buffer.concat(chunks).toString('utf8'),
+          text: decodePublicHtmlV1_(Buffer.concat(chunks), (response.headers || {})['content-type']),
           finalUrl: parsed.toString(),
           peerAddress: peer
         }));
@@ -8451,6 +8488,12 @@ async function discoverSubpageCandidatesLightData_(topUrl, origin, limit, opts =
     errors,
     Object.assign({}, opts, { operatorIdentityDiscoverLinkAuditSink })
   );
+  const profile = opts.profileContext;
+  if (!candidateMap.size && !officialExternalOperatorProfileCandidates.length && profile && profile.nav &&
+      profile.nav.sourceEntryUrl === topUrl && profile.detail && profile.detail.url === profile.nav.href) {
+    addDiscoverSubpageCandidate(candidateMap, profile.nav, 'nav', origin, 'important path from navigation', sourceSummary);
+    addDiscoverSubpageCandidate(candidateMap, profile.detail, 'htmlSitemap', origin, 'linked from HTML sitemap', sourceSummary);
+  }
   const allCandidates = Array.from(candidateMap.values())
     .map(item => ({
       url: item.url,
@@ -13289,6 +13332,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
           scopedPlaywrightSubpageObservation ? 'scopedPlaywright' : 'htmlFetchOnly'
         )
       : await discoverSubpageCandidatesLightData_(normalized.topUrl, normalized.origin, 20, {
+          profileContext: opts.profileContext,
         siteMode,
         executionAuth: opts.executionAuth || null,
         sourceRunId: opts.sourceRunId,
@@ -17355,15 +17399,18 @@ function buildHtmlSitemapCoverageSignalV1_(origin, observations = [], options = 
   };
 }
 
-async function collectHtmlSitemapCoverageSignalV1_(pageUrl, page, timeoutMs = 4500, executionAuth = null) {
+async function collectHtmlSitemapCoverageSignalV1_(pageUrl, page, timeoutMs = 4500, executionAuth = null, profileContext = null) {
   let origin = '';
   try { origin = new URL(String(pageUrl || '')).origin; } catch (_) {}
   if (!origin || typeof fetch !== 'function') return buildHtmlSitemapCoverageSignalV1_('', []);
   let linked = [];
   try {
-    linked = await page.evaluate(() => Array.from(document.querySelectorAll('a[href]')).map(a => ({ href:a.href, text:a.textContent || '', aria:a.getAttribute('aria-label') || '' }))
-      .filter(item => /(?:サイト\s*マップ|sitemap|site[-\s]?map)/i.test(`${item.href} ${item.text} ${item.aria}`)).slice(0, 5));
+    linked = await page.evaluate(() => Array.from(document.querySelectorAll('a[href]')).map(a => ({ href:a.href, text:a.textContent || '', aria:a.getAttribute('aria-label') || '',
+        nav:!!a.closest('nav,header,[role="navigation"]'), sourceEntryUrl:location.href }))
+      .filter(item => (item.nav && /^(会社概要|企業概要)$/.test(item.text.trim())) || /(?:サイト\s*マップ|sitemap|site[-\s]?map)/i.test(`${item.href} ${item.text} ${item.aria}`)).slice(0, 15));
   } catch (_) {}
+  const profiles = linked.filter(item => item.nav && item.sourceEntryUrl === pageUrl && /^(会社概要|企業概要)$/.test(item.text.trim()));
+  linked = linked.filter(item => !profiles.includes(item)).slice(0,5);
   const standard = HTML_SITEMAP_STANDARD_PATHS_V1_.map(path => `${origin}${path}`);
   const linkedUrls = linked.map(item => normalizeHtmlSitemapUrlV1_(origin, item.href)).filter(Boolean);
   const urls = Array.from(new Set(standard.concat(linkedUrls)));
@@ -17389,7 +17436,20 @@ async function collectHtmlSitemapCoverageSignalV1_(pageUrl, page, timeoutMs = 45
     } finally { if (timer) clearTimeout(timer); }
   };
   const observations = await Promise.all(urls.map(fetchOne));
-  return buildHtmlSitemapCoverageSignalV1_(origin, observations, { pageLinkCandidateCount:linkedUrls.length });
+  const result = buildHtmlSitemapCoverageSignalV1_(origin, observations, { pageLinkCandidateCount:linkedUrls.length });
+  // 同一実行のトップナビと検証済みサイトマップで一致する会社概要だけを退避する。
+  const found = observations.find(item => item.url === result.matchedUrl && item.finalUrl === item.url);
+  if (profileContext && found && profiles.length && new Set(profiles.map(p => p.href)).size === 1) {
+    const [detail] = collectExplicitCompanyProfileDetailLinksFromHtml_(found.text, found.url);
+    const nav = profiles[0];
+    if (detail && detail.url === nav.href && detail.label === nav.text.trim() &&
+        !new URL(nav.href).username && !new URL(nav.href).password &&
+        normalizeDiscoverSubpageUrl(nav.href, origin) === nav.href && isCompanyProfileRouteV1_(new URL(nav.href).pathname)) {
+      profileContext.nav = nav;
+      profileContext.detail = detail;
+    }
+  }
+  return result;
 }
 
 function attachHtmlSitemapCoverageSignalToGeoSignalsV1_(geoSignalsV1, signal) {
@@ -22727,8 +22787,13 @@ async function collectLightPostCoverageSupplementals_(page, finalUrl, options = 
           return { ok: false, status: null, text: '', contentType: '', errorMessage: String(e && (e.message || e) || '').slice(0, 160) };
         }
       };
+      // 公開ページで宣言がない場合は既存のページ取得経路で標準候補を一度だけ確認する。
+      // 拒否時に別経路で再試行せず、結果は未確定のまま保持する。
+      const pageDefaults = reuseRobots && !priorRobots.sitemapUrls.length && !options.executionAuth &&
+        priorRobots.httpStatus === 200 &&
+        page && page.request && typeof page.request.get === 'function';
       return discoverSitemapFromOrigin_(origin,
-        reuseRobots ? (url, ms) => fetchDiscoverSubpageText(url, ms, options.executionAuth || null) : fetchTextWithPageRequest,
+        reuseRobots && !pageDefaults ? (url, ms) => fetchDiscoverSubpageText(url, ms, options.executionAuth || null) : fetchTextWithPageRequest,
         { timeoutMs, deadlineAt:Date.now() + Math.max(1, timeoutMs - 50), progress:sitemapProgress, parallelDeclared:true, sameOriginOnly:true,
           robots:reuseRobots ? { ok:priorRobots.httpStatus === 200, status:priorRobots.httpStatus, sitemapUrls:priorRobots.sitemapUrls } : null });
     },
@@ -27771,7 +27836,8 @@ async function scrapeOnce(req, res, lightBudget = null, scrapeOptions = {}) {
       // attachCoverageSignalsToGeoSignalsLight_ rebuilds coverageSignals below.
       // Retain this completed Cloud Run observation and re-attach it afterwards
       // so both the coverage and coverageSignals authority paths survive.
-      const htmlSitemapCoverageSignal = await collectHtmlSitemapCoverageSignalV1_(finalUrl || urlToFetch, page, 4500, executionAuth);
+      const profileContext = {};
+      const htmlSitemapCoverageSignal = await collectHtmlSitemapCoverageSignalV1_(finalUrl || urlToFetch, page, 4500, executionAuth, profileContext);
       attachHtmlSitemapCoverageSignalToGeoSignalsV1_(geoSignalsV1, htmlSitemapCoverageSignal);
       if (signalsFirstLight) recordLightCheckpoint_(lightBudget, 'build_geo_signals_end');
       if (signalsFirstLight) {
@@ -27859,6 +27925,7 @@ async function scrapeOnce(req, res, lightBudget = null, scrapeOptions = {}) {
         operatorIdentityNoSaveRedirectDebug,
         sourceRunId: runId,
         entryKey: finalUrl || urlToFetch,
+        profileContext,
         operatorPolicyEntryUrl: urlToFetch,
         lightBudget: signalsFirstLight ? lightBudget : null
         ,executionAuth
