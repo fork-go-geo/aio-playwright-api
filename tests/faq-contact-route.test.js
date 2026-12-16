@@ -5,8 +5,8 @@ const origin='https://brand.example', faq='https://help.example/faq/', contact=o
 function pick(rows,fromFaq=false) {
   const anchors=rows.map(([innerText,href,hidden])=>({innerText,href,getClientRects:()=>hidden?[]:[{}],
     getAttribute:()=>null,querySelector:()=>null,closest:()=>null}));
-  const context={URL,location:{href:origin+'/'},document:{querySelectorAll:()=>anchors},getComputedStyle:()=>({visibility:'visible',opacity:'1'})};
-  return vm.runInNewContext('('+h.visibleHelpLinkV1_.toString()+')',context)(fromFaq?origin:null);
+  const context={anchors,URL,location:{href:origin+'/'},document:{querySelectorAll:()=>anchors},getComputedStyle:()=>({visibility:'visible',opacity:'1'})};
+  return vm.runInNewContext('('+h.visibleHelpLinkV1_.toString()+')',context)(anchors,fromFaq?origin:null);
 }
 assert.equal(pick([['商品に関するよくあるご質問',faq+'product'],['よくあるご質問',faq]]),faq);
 assert.equal(pick([['FAQ',faq,true]]),null);
@@ -40,13 +40,13 @@ console.log('FAQ経由の導線・誤判定防止・観測反映 OK');
     LIGHT_CORE_RESPONSE_RESERVE_MS:2000,evaluateContactDestinationPages_:h.evaluateContactDestinationPages_,
     fetchSubpageHtmlLightUrls_:async urls=>{assert.equal(urls[0],contact);return {pages:[page]}}};
   vm.runInNewContext(source.slice(source.indexOf('function visibleHelpLinkV1_'),source.indexOf('function applyHelpContactV1_')),env);
-  const entry={url:()=>origin,evaluate:async()=>faq};
-  const opts={deadline:Date.now()+9000,context:{newPage:async()=>{opened++;return {
-    goto:async u=>({ok:()=>u===faq}),url:()=>faq,
-    waitForFunction:async(fn,host)=>({jsonValue:async()=>host===origin?contact:null}),close:async()=>{closed++}
+  const entry={url:()=>origin,locator:()=>({evaluateAll:async()=>faq})};
+  const opts={trace:{},deadline:Date.now()+9000,context:{newPage:async()=>{opened++;return {
+    goto:async u=>({status:()=>200,ok:()=>u===faq}),url:()=>faq,
+    locator:()=>({evaluateAll:async(fn,host)=>host===origin?contact:null}),close:async()=>{closed++}
   }}}};
   assert.equal((await env.observeHelpContactV1_(entry,origin,opts)).evidence.viaFaq,faq);
-  assert.equal(await env.observeHelpContactV1_({...entry,evaluate:async()=>null},origin,opts),null);
+  assert.equal(await env.observeHelpContactV1_({...entry,locator:()=>({evaluateAll:async()=>null})},origin,opts),null);
   assert.equal(await env.observeHelpContactV1_({...entry,url:()=>faq},origin,opts),null);
   assert.equal(opened,1);assert.equal(closed,1);
   const direct={trustSignals:{hasContactLink:true}};

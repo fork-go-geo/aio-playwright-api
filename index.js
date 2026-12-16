@@ -10477,10 +10477,11 @@ function evaluateContactDestinationPages_(origin, pages, source, checkedUrls, op
 }
 
 // 入口から利用者が辿れるFAQを1件だけ観測。構造化データや推測URLは導線にしない。
-function visibleHelpLinkV1_(origin) {
+function visibleHelpLinkV1_(anchors, origin) {
   const ranked = [];
-  for (const a of document.querySelectorAll('a[href]')) {
-    const label = ((a.innerText || '').trim() || a.getAttribute('aria-label') || a.querySelector('img[alt]')?.alt || '').replace(/\s+/g,'');
+  for (const a of anchors) {
+    const label = [a.innerText,a.getAttribute('aria-label'),a.querySelector('img[alt]')?.alt,a.getAttribute('title')]
+      .map(x=>(x||'').replace(/\s+/g,'')).find(Boolean) || '';
     const style = getComputedStyle(a);
     if (!a.getClientRects().length || style.visibility !== 'visible' || style.opacity === '0' || a.closest('[hidden],[inert],[aria-hidden="true"]')) continue;
     let url;
@@ -10503,31 +10504,49 @@ function visibleHelpLinkV1_(origin) {
 }
 
 async function observeHelpContactV1_(entry, origin, opts) {
+  const trace = opts.trace;
+  trace.step = 'entry';
   if (new URL(entry.url()).origin !== origin) return null;
-  const faq = await entry.evaluate(visibleHelpLinkV1_, null);
-  if (!faq || !(await validateOutboundHttpUrlV1_(faq)).ok) return null;
-  if (Date.now() >= opts.deadline) return null;
+  // Playwrightの隔離されたDOM検索で、公開されたShadow DOMも含めて辿る。
+  const selector = 'a[href]:visible';
+  const faq = await entry.locator(selector).evaluateAll(visibleHelpLinkV1_, null);
+  if (!faq) return null;
+  trace.step = 'faq_url';
+  if (!(await validateOutboundHttpUrlV1_(faq)).ok || Date.now() >= opts.deadline) return null;
   const page = await opts.context.newPage();
   try {
     const remaining = () => Math.max(1,opts.deadline - Date.now());
+    trace.step = 'faq_navigation';
     const response = await page.goto(faq,{waitUntil:'domcontentloaded',timeout:remaining()});
+    trace.httpStatus = response?.status() || null;
     if (!response || !response.ok()) return null;
     await assertSafeMainNavigationV1_(page,response);
-    // JS描画のFAQでは初期HTMLに窓口が含まれないことがある。
-    const link = await page.waitForFunction(visibleHelpLinkV1_, origin, {timeout:Math.min(3500,remaining()),polling:200});
+    trace.step = 'faq_links';
+    const links = page.locator(selector);
+    const until = Math.min(opts.deadline-900,Date.now()+7000);
+    let url;
+    do {
+      url = await links.evaluateAll(visibleHelpLinkV1_,origin);
+      if (url) break;
+      await new Promise(resolve=>setTimeout(resolve,250));
+    } while (Date.now()<until);
+    if (!url) { trace.visibleLinks = await links.count(); return null; }
+    trace.step = 'return_url';
     await assertSafeMainNavigationV1_(page,response);
-    const url = await link.jsonValue();
     const via = new URL(page.url());
     if (via.origin !== new URL(faq).origin || via.search || via.username || via.password || new URL(url).origin !== origin || remaining()<750) return null;
+    trace.step = 'contact_response';
     const {pages} = await fetchSubpageHtmlLightUrls_([url], {
       siteMode:opts.siteMode, lightBudget:opts.lightBudget, htmlFetchTimeoutMs:Math.min(4000,remaining()),
       reserveMs:LIGHT_CORE_RESPONSE_RESERVE_MS
     });
+    trace.contactStatus = pages[0]?.status || null;
     const result = evaluateContactDestinationPages_(origin,pages,'candidate_probe',[url],opts);
     if (result.hasContactDestination !== true || !/問い合わせ|問合せ|contact|inquir/i.test([result.evidence.title,result.evidence.h1].join(' '))) return null;
     const destination = new URL(result.url);
     if (destination.origin !== origin || destination.search || destination.username || destination.password) return null;
     result.evidence.viaFaq = via.origin + via.pathname;
+    trace.step = 'confirmed';
     return result;
   } finally { await page.close().catch(()=>{}); }
 }
@@ -10553,9 +10572,12 @@ async function resolveContactDestinationLight_(origin, existingPages, hasContact
   const geo = opts.geo;
   if (geo && opts.page && opts.context && geo.trustSignals?.hasContactLink !== true &&
       geo.observed?.trustSignals?.hasContactLink !== true && geo.observed?.links?.hasContactLikeLink !== true) {
-    const probe = await runLightSupplementalBudgetTask_(opts.lightBudget,'faq_contact',9000,
-      timeout => observeHelpContactV1_(opts.page,origin,{...opts,deadline:Date.now()+timeout}),
+    const trace = {step:'budget'};
+    const probe = await runLightSupplementalBudgetTask_(opts.lightBudget,'faq_contact',13000,
+      timeout => observeHelpContactV1_(opts.page,origin,{...opts,trace,deadline:Date.now()+timeout}),
       {minimumMs:2500,reserveMs:LIGHT_CORE_RESPONSE_RESERVE_MS});
+    geo.trustSignals = geo.trustSignals || {};
+    geo.trustSignals.faqContactAudit = {...trace,state:probe.state,timeoutMs:probe.timeoutMs};
     if (probe.state === 'completed' && applyHelpContactV1_(geo,probe.value)) return probe.value;
   }
   const existingUrls = (Array.isArray(existingPages) ? existingPages : []).map(page => page && (page.finalUrl || page.url)).filter(Boolean);
