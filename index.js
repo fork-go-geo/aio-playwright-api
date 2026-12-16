@@ -8241,7 +8241,7 @@ async function fetchDiscoverSubpageText(url, timeoutMs = 8000, executionAuth = n
     }, executionAuth);
     const status = response && typeof response.status === 'number' ? response.status : null;
     const contentType = response && response.headers && response.headers.get ? String(response.headers.get('content-type') || '') : '';
-    if (!response || !response.ok) return { ok: false, status, text: '', contentType, finalUrl: response && response.url || url };
+    if (!response || !response.ok) return { ok: false, status, text: '', contentType, finalUrl: response && response.url || url, retryable: response?.url === url && response.redirected === false && !response.headers?.get?.('retry-after') };
     const text = String(await response.text() || '').slice(0, 2 * 1024 * 1024);
     return { ok: true, status, text, contentType, finalUrl: response.url || url };
   } catch (e) {
@@ -17904,9 +17904,10 @@ async function collectHtmlSitemapCoverageSignalV1_(pageUrl, page, timeoutMs = 45
   const standard = HTML_SITEMAP_STANDARD_PATHS_V1_.map(path => `${origin}${path}`);
   const linkedUrls = linked.map(item => normalizeHtmlSitemapUrlV1_(origin, item.href)).filter(Boolean);
   const urls = Array.from(new Set(standard.concat(linkedUrls)));
-  const fetchOne = async (url) => {
+  const deadline = Date.now() + timeoutMs;
+  const fetchOne = async (url, limit = timeoutMs) => {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    const timer = controller ? setTimeout(() => controller.abort(), limit) : null;
     try {
       const response = await fetchPublicSiteTextV1_(url, { method:'GET', signal:controller ? controller.signal : undefined, maxBytes:500000, headers:{ Accept:'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5', 'User-Agent':'geo-unified-observer-html-sitemap/1.0' } }, executionAuth);
       const status = response && typeof response.status === 'number' ? response.status : null;
@@ -17917,6 +17918,7 @@ async function collectHtmlSitemapCoverageSignalV1_(pageUrl, page, timeoutMs = 45
         requestedUrl: response && typeof response.requestedUrl === 'string' ? response.requestedUrl : null,
         finalUrl: response && typeof response.url === 'string' ? response.url : null,
         redirected: response && typeof response.redirected === 'boolean' ? response.redirected : null,
+        retryAfter: !!response?.headers?.get?.('retry-after'),
         status,
         text,
         contentType
@@ -17935,7 +17937,19 @@ async function collectHtmlSitemapCoverageSignalV1_(pageUrl, page, timeoutMs = 45
   const observations = first ? [await fetchOne(first)] : [];
   const denied = first && [401,403,429].includes(observations[0].status);
   if (!denied && (!first || !buildHtmlSitemapCoverageSignalV1_(origin, observations).hasHtmlSitemap)) {
-    observations.push(...await Promise.all(urls.filter(url => url !== first).map(fetchOne)));
+    observations.push(...await Promise.all(urls.filter(url => url !== first).map(url => fetchOne(url))));
+  }
+  // 成功・拒否時は追加送信せず、一時障害の候補1件だけを残り時間内で再確認。
+  const remaining = deadline - Date.now();
+  if (!executionAuth && remaining >= 500 && observations.some(o => [500,502,503,504].includes(o.status)) &&
+      !observations.some(o => o.retryAfter || [401,403,429].includes(o.status)) &&
+      !buildHtmlSitemapCoverageSignalV1_(origin, observations).hasHtmlSitemap) {
+    const i = observations.findIndex(o => o.finalUrl === o.url && o.redirected === false && [500,502,503,504].includes(o.status));
+    if (i >= 0) {
+      const next = await fetchOne(observations[i].url, Math.min(remaining,1500));
+      if (next.finalUrl === next.url && next.redirected === false && ([404,410].includes(next.status) ||
+          buildHtmlSitemapCoverageSignalV1_(origin,[next]).hasHtmlSitemap)) observations[i] = next;
+    }
   }
   const result = buildHtmlSitemapCoverageSignalV1_(origin, observations, { pageLinkCandidateCount:linkedUrls.length });
   // 同一実行のトップナビと検証済みサイトマップで一致する会社概要だけを退避する。
@@ -23332,14 +23346,16 @@ async function collectLightPostCoverageSupplementals_(page, finalUrl, options = 
           const status = response && typeof response.status === 'function' ? response.status() : null;
           const headers = response && typeof response.headers === 'function' ? response.headers() : {};
           const contentType = String((headers && (headers['content-type'] || headers['Content-Type'])) || '');
-          if (!response || !response.ok()) return { ok: false, status, text: '', contentType };
+          if (!response || !response.ok()) return { ok: false, status, text: '', contentType,
+            finalUrl:response?.url?.(), retryable: response?.url?.() === targetUrl && !headers?.['retry-after'] && !headers?.['Retry-After'] };
           const body = String(await response.text() || '');
           const text = body.slice(0, 120000);
           // 同じ診断でXML探索が取得したrobots本文を使用。HTTPステータスだけでは補完しない。
           if (samePolicy && !options.executionAuth && /^https:\/\//.test(origin) &&
               /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(options.sourceRunId) &&
-              priorRobots.status === 'timeout' && priorRobots.timeout === true &&
-              priorRobots.httpStatus == null && targetUrl === priorRobots.sourceUrl && status === 200 &&
+              ((priorRobots.status === 'timeout' && priorRobots.timeout === true && priorRobots.httpStatus == null) ||
+               (priorRobots.serverError === true && [500,502,503,504].includes(priorRobots.httpStatus))) &&
+              targetUrl === priorRobots.sourceUrl && status === 200 &&
               typeof response.url === 'function' && response.url() === targetUrl &&
               /^text\/plain(?:;|$)/i.test(contentType) && body.length <= 120000 && !/[<>]/.test(body) &&
               /^[ \t]*User-agent[ \t]*:[ \t]*(?:\*|[a-z_-]+)[ \t]*(?:#.*)?\r?$/im.test(body) &&
@@ -23349,9 +23365,9 @@ async function collectLightPostCoverageSupplementals_(page, finalUrl, options = 
             recoveredPolicy = Object.assign(buildAiPolicyTrustSignalV1_(origin, {
               robots:{ok:true,status,text,contentType},
               llmsTxt:{status:policy.llmsTxt.httpStatus}, llmsFullTxt:{status:policy.llmsFullTxt.httpStatus}
-            }), {sourceRunId:policy.sourceRunId,sourceEntryUrl:policy.sourceEntryUrl,robotsRecovery:'sitemap_after_timeout'});
+            }), {sourceRunId:policy.sourceRunId,sourceEntryUrl:policy.sourceEntryUrl,robotsRecovery:priorRobots.httpStatus == null ? 'sitemap_after_timeout' : 'sitemap_after_server_error'});
           }
-          return { ok: true, status, text, contentType };
+          return { ok: true, status, text, contentType, finalUrl:response.url?.() };
         } catch (e) {
           return { ok: false, status: null, text: '', contentType: '', errorMessage: String(e && (e.message || e) || '').slice(0, 160) };
         }
@@ -23365,8 +23381,18 @@ async function collectLightPostCoverageSupplementals_(page, finalUrl, options = 
         ? (url, ms) => fetchDiscoverSubpageText(url, ms, options.executionAuth || null) : fetchTextWithPageRequest;
       if (options.xmlDenied) return buildLightSitemapDiscoveryUnavailable_('access_denied');
       const missing = !options.executionAuth && options.xmlMissing;
-      return discoverSitemapFromOrigin_(origin,
-        (url, ms) => (missing && missing.get(url)) || fetchXml(url, ms),
+      let retried = false;
+      return discoverSitemapFromOrigin_(origin, async (url, ms) => {
+          const started = Date.now();
+          const first = (missing && missing.get(url)) || await fetchXml(url, ms);
+          const remaining = ms - (Date.now() - started);
+          if (retried || options.executionAuth || remaining < 500 || url === origin+'/robots.txt' ||
+              !first?.retryable || ![500,502,503,504].includes(first.status)) return first;
+          retried = true;
+          const next = await fetchXml(url, Math.min(remaining,1500));
+          return next?.finalUrl === url && ([404,410].includes(next.status) || (next.ok && next.status === 200 &&
+            (next.sitemapRootObserved || looksLikeSitemapXml_(next.text || '', '')))) ? next : first;
+        },
         { timeoutMs, deadlineAt:Date.now() + Math.max(1, timeoutMs - 50), progress:sitemapProgress, parallelDeclared:true, sameOriginOnly:true,
           robots:reuseRobots ? { ok:priorRobots.httpStatus === 200, status:priorRobots.httpStatus, sitemapUrls:priorRobots.sitemapUrls } : null });
     },

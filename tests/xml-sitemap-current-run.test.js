@@ -18,9 +18,9 @@ const policy=()=>Object.assign(hooks.buildAiPolicyTrustSignalV1_(origin,{robots:
  const boundary=await context.discoverSitemapFromOrigin_(origin,async()=>{await new Promise(resolve=>setTimeout(resolve,10));return response(404);},{robots:response(404),deadlineAt:Date.now()+5});assert.equal(boundary.exists,null,'途中404のdeadline到達で未取得候補を不在と扱わない');
  const missing=await context.discoverSitemapFromOrigin_(origin,async()=>response(404));assert.equal(missing.exists,false);assert.equal(missing.checked,true);
  context.buildAiPolicyTrustSignalV1_=hooks.buildAiPolicyTrustSignalV1_;
- for(const kind of ['valid','run','entry','auth','denied','html','redirect','invalid','missing','llms','foreign','empty']){
+ for(const kind of ['valid','server','run','entry','auth','denied','html','redirect','invalid','missing','llms','foreign','empty']){
   const current=Object.assign(hooks.buildAiPolicyTrustSignalV1_(origin,{
-   robots:kind==='denied'?response(403):{errorMessage:'request_aborted'},
+   robots:kind==='server'?response(503):kind==='denied'?response(403):{errorMessage:'request_aborted'},
    llmsTxt:kind==='llms'?{errorMessage:'request_aborted'}:response(404),llmsFullTxt:response(410)
   }),{sourceRunId:run,sourceEntryUrl:entry});
   if(kind==='foreign')current.robots.sourceUrl='https://other.example/robots.txt';
@@ -36,6 +36,7 @@ const policy=()=>Object.assign(hooks.buildAiPolicyTrustSignalV1_(origin,{robots:
    aiPolicy:current,sourceRunId:kind==='run'?'other':run,executionAuth:kind==='auth'?{scope:'test'}:null});
   assert.equal(calls,1,kind);
   assert.equal(current.robotsRecovery==='sitemap_after_timeout',kind==='valid',kind);
+  if(kind==='server'){assert.equal(current.robotsRecovery,'sitemap_after_server_error');assert.equal(current.robots.httpStatus,200);}
   if(kind==='valid'){
    assert.equal(current.robotsAiBotHints,true);
    assert.equal(current.observationComplete,true);
@@ -104,6 +105,17 @@ const policy=()=>Object.assign(hooks.buildAiPolicyTrustSignalV1_(origin,{robots:
  result=await context.collectLightPostCoverageSupplementals_({},entry,{lightBudget:hooks.createLightRequestBudget_(Date.now()),aiPolicy:foreignOnly,sourceRunId:run});assert.equal(result.sitemapDiscovery.exists,false);assert(!fetched.some(url=>url.includes('other.example')),'別origin宣言を対象サイトの陽性根拠へ流用しない');
  // 公開ページの標準候補。全件404だけを不在とし、403は未確認のままにする。
  const plain=policy();plain.robots.sitemapUrls=[];
+ context.LIGHT_SITEMAP_DISCOVERY_MAX_MS=hooks.LIGHT_SITEMAP_DISCOVERY_MAX_MS;
+ for(const [initial,retry,count,expected] of [[503,200,2,true],[503,404,2,false],[503,503,2,null],[403,200,1,null],[429,200,1,null],[502,'wait',1,null]]){
+  let calls=0;
+  context.safePageRequestGetV1_=async(page,url)=>{
+   const status=url.endsWith('/sitemap.xml')?(++calls===1?initial:retry):404;
+   return {url:()=>url,status:()=>status,ok:()=>status===200,headers:()=>retry==='wait'?{'retry-after':'60'}:{},text:async()=>'<urlset></urlset>'};
+  };
+  const trial=await context.collectLightPostCoverageSupplementals_({request:{get(){}}},entry,{lightBudget:hooks.createLightRequestBudget_(Date.now()),aiPolicy:plain,sourceRunId:run});
+  assert.equal(calls,count);assert.equal(trial.sitemapDiscovery.exists,expected);
+ }
+ context.LIGHT_SITEMAP_DISCOVERY_MAX_MS=200;
  for(const status of [404,403]){
   const paths=[];
   context.safePageRequestGetV1_=async(page,url)=>{paths.push(url);return {ok:()=>false,status:()=>status,headers:()=>({})};};
