@@ -10476,7 +10476,88 @@ function evaluateContactDestinationPages_(origin, pages, source, checkedUrls, op
   return normalizeContactDestination_({ hasContactDestination: null, source: 'observation_limited', evidence, checkedAt, reason: 'contact_destination_not_observed_with_incomplete_checks' });
 }
 
+// 入口から利用者が辿れるFAQを1件だけ観測。構造化データや推測URLは導線にしない。
+function visibleHelpLinkV1_(origin) {
+  const ranked = [];
+  for (const a of document.querySelectorAll('a[href]')) {
+    const label = ((a.innerText || '').trim() || a.getAttribute('aria-label') || a.querySelector('img[alt]')?.alt || '').replace(/\s+/g,'');
+    const style = getComputedStyle(a);
+    if (!a.getClientRects().length || style.visibility !== 'visible' || style.opacity === '0' || a.closest('[hidden],[inert],[aria-hidden="true"]')) continue;
+    let url;
+    try { url = new URL(a.href); } catch (_) { continue; }
+    if (url.protocol !== 'https:' || url.username || url.password || url.port || url.search || url.href.length > 600) continue;
+    url.hash = '';
+    if (origin) {
+      if (url.origin !== origin || !/(?:お問い合わせ|お問合せ|問い合わせ|問合せ|ご意見・ご質問|ご質問はこちら|^contact(?:us)?$)/i.test(label)) continue;
+      if (/採用|加盟|取材|報道|投資家|法人専用|フランチャイズ/.test(label)) continue;
+      let path;
+      try { path = decodeURI(url.pathname); } catch (_) { continue; }
+      if (!/(?:contact|inquir|otoiawase|問合|問い合わせ)/i.test(path) || /\/(?:recruit|franchise|press|ir|careers?)(?:[/.]|$)/i.test(path)) continue;
+      return url.href;
+    }
+    if (!/^(?:よくある(?:ご)?質問|よくいただくご質問|FAQ|ヘルプ(?:センター)?|FrequentlyAskedQuestions)(?:はこちら|一覧)?$/i.test(label)) continue;
+    if (url.href === location.href.split('#')[0]) continue;
+    ranked.push({url:url.href,footer:!!a.closest('footer,[role="contentinfo"]')});
+  }
+  return (ranked.find(x=>x.footer) || ranked[0])?.url || null;
+}
+
+async function observeHelpContactV1_(entry, origin, opts) {
+  if (new URL(entry.url()).origin !== origin) return null;
+  const faq = await entry.evaluate(visibleHelpLinkV1_, null);
+  if (!faq || !(await validateOutboundHttpUrlV1_(faq)).ok) return null;
+  if (Date.now() >= opts.deadline) return null;
+  const page = await opts.context.newPage();
+  try {
+    const remaining = () => Math.max(1,opts.deadline - Date.now());
+    const response = await page.goto(faq,{waitUntil:'domcontentloaded',timeout:remaining()});
+    if (!response || !response.ok()) return null;
+    await assertSafeMainNavigationV1_(page,response);
+    // JS描画のFAQでは初期HTMLに窓口が含まれないことがある。
+    const link = await page.waitForFunction(visibleHelpLinkV1_, origin, {timeout:Math.min(3500,remaining()),polling:200});
+    await assertSafeMainNavigationV1_(page,response);
+    const url = await link.jsonValue();
+    const via = new URL(page.url());
+    if (via.origin !== new URL(faq).origin || via.search || via.username || via.password || new URL(url).origin !== origin || remaining()<750) return null;
+    const {pages} = await fetchSubpageHtmlLightUrls_([url], {
+      siteMode:opts.siteMode, lightBudget:opts.lightBudget, htmlFetchTimeoutMs:Math.min(4000,remaining()),
+      reserveMs:LIGHT_CORE_RESPONSE_RESERVE_MS
+    });
+    const result = evaluateContactDestinationPages_(origin,pages,'candidate_probe',[url],opts);
+    if (result.hasContactDestination !== true || !/問い合わせ|問合せ|contact|inquir/i.test([result.evidence.title,result.evidence.h1].join(' '))) return null;
+    const destination = new URL(result.url);
+    if (destination.origin !== origin || destination.search || destination.username || destination.password) return null;
+    result.evidence.viaFaq = via.origin + via.pathname;
+    return result;
+  } finally { await page.close().catch(()=>{}); }
+}
+
+function applyHelpContactV1_(geo, result) {
+  if (!result || result.hasContactDestination !== true || !result.evidence?.viaFaq) return false;
+  const observed = geo.observed || (geo.observed = {});
+  const trust = {hasContactLink:true,contactPathFound:true,contactObservedFromDom:true,
+    contactLinkSource:'faq_dom',contactPathHintOnly:false,contactConfidence:'high'};
+  for (const obj of [geo,observed]) {
+    Object.assign(obj.trustSignals || (obj.trustSignals = {}),trust);
+    Object.assign(obj.coverage || (obj.coverage = {}),{hasContactLink:true,hasContactNav:true});
+  }
+  for (const obj of [geo,observed,observed.links]) {
+    const contact = obj?.navigationPathObservationsV1?.kinds?.contact;
+    if (contact) contact.matchedCount = Math.max(1,contact.matchedCount || 0);
+  }
+  Object.assign(observed.links || (observed.links = {}),{hasContactLikeLink:true,contactLinkSource:'faq_dom'});
+  return true;
+}
+
 async function resolveContactDestinationLight_(origin, existingPages, hasContactCandidate, opts = {}) {
+  const geo = opts.geo;
+  if (geo && opts.page && opts.context && geo.trustSignals?.hasContactLink !== true &&
+      geo.observed?.trustSignals?.hasContactLink !== true && geo.observed?.links?.hasContactLikeLink !== true) {
+    const probe = await runLightSupplementalBudgetTask_(opts.lightBudget,'faq_contact',9000,
+      timeout => observeHelpContactV1_(opts.page,origin,{...opts,deadline:Date.now()+timeout}),
+      {minimumMs:2500,reserveMs:LIGHT_CORE_RESPONSE_RESERVE_MS});
+    if (probe.state === 'completed' && applyHelpContactV1_(geo,probe.value)) return probe.value;
+  }
   const existingUrls = (Array.isArray(existingPages) ? existingPages : []).map(page => page && (page.finalUrl || page.url)).filter(Boolean);
   let result = evaluateContactDestinationPages_(origin, existingPages, hasContactCandidate ? 'candidate_probe' : 'observed_contact_page', existingUrls, opts);
   if (result.hasContactDestination === true || hasContactCandidate) return result;
@@ -13695,6 +13776,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
     if (!selectedCandidates.length && !(discovered.operatorIdentitySelectionPlan && discovered.operatorIdentitySelectionPlan.selected.length) &&
         !(entryDeclarationOnly && entryDeclarationOnly.operatorIdentityInfo)) {
       attachContactDestination_(geoSignalsV1, await resolveContactDestinationLight_(normalized.origin, [], hasContactCandidate, {
+        geo:geoSignalsV1, page:opts.page,
         siteMode, lightBudget,
         sourceRunId: opts.sourceRunId, entryKey: opts.entryKey || normalized.topUrl,
         context: opts && opts.context
@@ -14083,6 +14165,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
       retainedFormalEvidencePages.map(page => compactSubpageJsonLdObservation_(page))
     );
     attachContactDestination_(geoSignalsV1, await resolveContactDestinationLight_(normalized.origin, observations, hasContactCandidate, {
+      geo:geoSignalsV1, page:opts.page,
       siteMode, lightBudget,
       sourceRunId: opts.sourceRunId, entryKey: opts.entryKey || normalized.topUrl,
       context: opts && opts.context
@@ -32038,7 +32121,7 @@ module.exports.__lightBudgetTestHooks = {
   addDiscoverSubpageCandidate,
   discoverSubpageCandidatesLightData_,
   compactSubpageJsonLdObservation_,
-  evaluateContactDestinationPages_, resolveContactDestinationLight_,
+  evaluateContactDestinationPages_, resolveContactDestinationLight_, visibleHelpLinkV1_, applyHelpContactV1_,
   extractContactSignalsFromHtml_,
   pickBestContactSignals_,
   normalizeArticleVisibleDate_,
