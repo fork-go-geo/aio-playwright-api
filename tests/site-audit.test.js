@@ -7,3 +7,34 @@ assert.deepEqual(h.selectCoverageObservationV2Candidates_(base,links,'service',2
 const date=html=>h.pickArticleVisibleDate_(h.extractArticleVisibleDateCandidatesFromCheerio_(ch.load(html)));
 assert.equal(date('<article><h1>記事</h1><p class="date">2025年1月3日</p></article>').value,'2025-01-03');
 assert.equal(date('<article><div class="related"><h1>関連記事</h1><p class="date">2025年1月3日</p></div></article>'),null);
+
+const entry=base+'/news/1', url=base+'/about/', run='11223344-1111-4111-8111-000000000000';
+const nav={source:'nav',label:'企業情報',navigationScope:true,footerScope:false,sourceEntryUrl:entry};
+const foot={...nav,source:'footer',footerScope:true};
+const profile={url,label:'企業情報',operatorRelationSourceOrigin:base,entryKey:entry,sourceRunId:run};
+const identity={observed:true,scope:'company_profile_page',sourceUrl:url,companyName:'株式会社テスト',address:'東京都港区',telephone:'03-0000-0000'};
+function relation(w,mode='media',r=run){
+ return h.buildObservedCompanyProfileRelationEvidenceV1_({...profile,operatorIdentityNavigationWitnesses:w},{ok:true},identity,mode,{sourceRunId:r,entryKey:entry});
+}
+assert.ok(relation([nav,foot]));
+assert.equal(relation([nav]),null);
+assert.equal(relation([{...foot,source:'nav'},foot]),null);
+assert.equal(relation([nav,foot],'ec'),null);
+assert.equal(relation([nav,foot],'media','old'),null);
+assert.equal(relation([nav,{...foot,sourceEntryUrl:base}]),null);
+const productUrl=base+'/products/test';
+const product={'@type':'Product',name:'商品',description:'説明',offers:{'@type':'Offer',price:100,priceCurrency:'JPY'}};
+function quality(node,suffix=''){
+ const html='<body><h1>商品</h1><script type="application/ld+json">'+JSON.stringify(node)+'</script>'+suffix+'</body>';
+ const p=h.parseSubpageJsonLdLightHtml(productUrl,productUrl,200,html,'ec');
+ return h.compactSubpageJsonLdObservation_(p).productDetailQualityV1;
+}
+assert.equal(quality(product).missingDescriptionCount,0);
+assert.equal(quality({'@graph':[{...product,description:''}]}).missingDescriptionCount,1);
+assert.equal(quality(product.offers),null);
+assert.equal(quality(product,'<script type="application/ld+json">{</script>'),null);
+const terms='株式会社テスト（以下「当社」といいます。）が提供、運営する『テスト』（以下「本サイト」といいます。）';
+const parse=text=>h.parseSubpageJsonLdLightHtml(entry,entry,200,'<body>'+text+'</body>','media',{mediaTermsProbe:true}).mediaSiteOperatorV1;
+assert.equal(parse(terms),'株式会社テスト');
+assert.equal(parse(terms+terms),null);
+assert.equal(parse('株式会社テストの広告掲載について'),null);

@@ -3369,27 +3369,41 @@ function isBlockedSubpageJsonLdHost(hostname) {
   return false;
 }
 
-function collectSubpageJsonLdTypes(node, out, depth = 0) {
+function collectSubpageJsonLdTypes(node, out, depth = 0, products) {
   if (!node || depth > 10) return;
   if (Array.isArray(node)) {
-    node.forEach(item => collectSubpageJsonLdTypes(item, out, depth + 1));
+    node.forEach(item => collectSubpageJsonLdTypes(item, out, depth + 1, products));
     return;
   }
   if (typeof node !== 'object') return;
   const typeValue = node['@type'];
   const types = Array.isArray(typeValue) ? typeValue : (typeValue ? [typeValue] : []);
+  if (products && types.some(t => normalizeSubpageJsonLdType(t).toLowerCase() === 'product')) products.push(node);
   types.forEach(type => {
     const normalized = normalizeSubpageJsonLdType(type);
     if (normalized) out.push(normalized);
   });
   if (Array.isArray(node['@graph'])) {
-    node['@graph'].forEach(item => collectSubpageJsonLdTypes(item, out, depth + 1));
+    node['@graph'].forEach(item => collectSubpageJsonLdTypes(item, out, depth + 1, products));
   }
   Object.keys(node).forEach(key => {
     if (key === '@graph' || key === '@type') return;
     const value = node[key];
-    if (value && typeof value === 'object') collectSubpageJsonLdTypes(value, out, depth + 1);
+    if (value && typeof value === 'object') collectSubpageJsonLdTypes(value, out, depth + 1, products);
   });
+}
+
+// 取得済み商品詳細のProductだけを集計する。Offer単独では品質を確定しない。
+function productDetailQualityV1_(nodes) {
+  if (!nodes.length) return null;
+  const present = v => v != null && String(v).trim() !== '';
+  const offers = nodes.flatMap(n => [].concat(n.offers || [])).filter(v => v && typeof v === 'object');
+  return {observed:true, parseStatus:'parsed', sourceFormat:'jsonld', nodeCount:nodes.length,
+    missingNameCount:nodes.filter(n=>!present(n.name)).length,
+    missingDescriptionCount:nodes.filter(n=>!present(n.description)).length,
+    offerObservedCount:offers.length, offerMissingPriceCount:offers.filter(o=>!present(o.price)).length,
+    offerMissingCurrencyCount:offers.filter(o=>!present(o.priceCurrency)).length,
+    observationScope:'fetched_html_ldjson', observationComplete:true};
 }
 
 function countSubpageJsonLdTypes(types) {
@@ -5409,6 +5423,7 @@ function buildArticleSignalsFromJsonLdAndMeta_(jsonLdItems, meta, baseUrl, visib
     dateModified: normalizeArticleSignalText_(articleNode && articleNode.dateModified, 80) || null,
     authorName: normalizeArticleSignalText_(author && (typeof author === 'object' ? author.name : author), 160) || null,
     authorType: normalizeArticleSignalText_(author && typeof author === 'object' ? author['@type'] : '', 80) || null,
+    publisherUrl: articleNodes.length===1 && !Array.isArray(articleNode.publisher) && typeof publisher?.url==='string' ? publisher.url.slice(0,300) : null,
     publisherName: normalizeArticleSignalText_(publisher && (typeof publisher === 'object' ? publisher.name : publisher), 160) || null,
     publisherType: normalizeArticleSignalText_(publisher && typeof publisher === 'object' ? publisher['@type'] : '', 80) || null,
     publisherLogo: normalizeArticleSignalUrl_(publisherLogo, baseUrl, 320) || null,
@@ -5725,6 +5740,37 @@ async function observePolicyContactV1_(entryUrl, candidate, pages, siteMode, lig
   return page.policyContactV1;
 }
 
+function mediaTermsOperatorV1_($) {
+  const text = $('body').text().normalize('NFKC').replace(/\s+/g,'').slice(0,12000);
+  const matches = [...text.matchAll(/((?:株式会社|合同会社|有限会社)[ぁ-んァ-ヶ一-龥A-Za-z0-9ー・]{2,50})(?:\(以下「当社」[^)]{0,20}\))?が(?:提供[、・し]*、?)?運営する[「『][^」』]{1,80}[」』]\(以下「本サイト」/g)];
+  return matches.length===1 ? matches[0][1] : null;
+}
+
+// 記事の発行元は探索先の手がかり。規約と会社概要の双方が一致して初めて運営主体に採用する。
+async function mediaTermsCandidateV1_(geo, entry, opts, lightBudget) {
+  try {
+    const j=geo.articleSignals?.jsonLd || geo.observed?.articleSignals?.jsonLd;
+    const link=geo.trustSignals?.privacyLinkSample;
+    if (!j?.publisherUrl || j.publisherType!=='Organization' || !j.publisherName ||
+        j.mainEntityOfPage!==entry || !/利用規約|サイトポリシー/.test(link?.text||'') ||
+        opts.executionAuth || !opts.sourceRunId || opts.entryKey!==entry) return null;
+    const root=new URL(j.publisherUrl), policy=new URL(link.href), origin=new URL(entry).origin;
+    if (root.protocol!=='https:' || root.href!==root.origin+'/' || root.origin===origin ||
+        policy.origin!==origin || policy.protocol!=='https:' || policy.username || policy.password ||
+        policy.search || policy.hash || !validateSafeSubpageFetchUrlV1_(root.href).ok) return null;
+    const timeoutMs=lightBudget?Math.min(3500,getLightBudgetRemainingMs_(lightBudget,LIGHT_CORE_RESERVE_MS)):3500;
+    if (!(timeoutMs>=750)) return null;
+    const page=await fetchSubpageHtmlLightOnce_(policy.href,{siteMode:'media',mediaTermsProbe:true,timeoutMs,
+      signal:lightBudget?.currentAttempt?.controller?.signal});
+    const name=page?.mediaSiteOperatorV1;
+    if (!page?.ok || page.finalUrl!==policy.href || !name ||
+        ![name,name.replace(/^(株式会社|合同会社|有限会社)/,'')].includes(j.publisherName.normalize('NFKC').replace(/\s/g,''))) return null;
+    return {url:root.href,source:'explicit_body_operator_relation',operatorRelationSource:'explicit_body_operator_relation',
+      operatorRelationSourceOrigin:origin,officialExternalOperatorProfile:true,operatorIdentityProbeSourceType:'company_profile',
+      operatorRelationLabel:name+'（利用規約の運営者）',mediaTermsName:name,mediaTermsUrl:policy.href};
+  } catch (_) {return null;}
+}
+
 function parseSubpageJsonLdLightHtml(url, finalUrl, status, html, siteMode, opts = {}) {
   const $ = cheerio.load(String(html || ''));
   const title = normalizeSubpageJsonLdText($('title').first().text()).slice(0, 180);
@@ -5739,7 +5785,7 @@ function parseSubpageJsonLdLightHtml(url, finalUrl, status, html, siteMode, opts
     if (text && !h1Texts.includes(text) && h1Texts.length < 5) h1Texts.push(text.slice(0, 180));
   });
   const jsonldTypes = [];
-  const jsonLdItems = [];
+  const jsonLdItems = [], products = [];
   let parseErrors = 0;
   $('script[type*="ld+json" i]').each((_, el) => {
     const raw = String($(el).contents().text() || $(el).html() || '').trim();
@@ -5747,7 +5793,7 @@ function parseSubpageJsonLdLightHtml(url, finalUrl, status, html, siteMode, opts
     try {
       const parsed = JSON.parse(raw);
       jsonLdItems.push(parsed);
-      collectSubpageJsonLdTypes(parsed, jsonldTypes, 0);
+      collectSubpageJsonLdTypes(parsed, jsonldTypes, 0, products);
     } catch (_) {
       parseErrors += 1;
     }
@@ -5962,6 +6008,8 @@ function parseSubpageJsonLdLightHtml(url, finalUrl, status, html, siteMode, opts
       classifyBrowserEntryDocumentHealthV1_({ observed: { h1: { values: h1Texts }, primaryMessageObservationSeedV2: { text: normalizeSubpageJsonLdText($('body').text()) } } }, { title, bodyTextLength }, { browserStatus: status }) === 'normal',
     jsonldParseErrors: parseErrors,
     jsonldObservationScope: 'fetched_html_ldjson',
+    productDetailQualityV1: status===200 && !parseErrors && productOfferingSignal.hasProductOffering===true &&
+      isEcProductDetailCandidate_({url:finalUrl||url}) ? productDetailQualityV1_(products) : null,
     jsonldTypeCounts,
     breadcrumbListCount: Number(jsonldTypeCounts.BreadcrumbList || 0),
     listItemCount: Number(jsonldTypeCounts.ListItem || 0),
@@ -5989,6 +6037,7 @@ function parseSubpageJsonLdLightHtml(url, finalUrl, status, html, siteMode, opts
     sampledText,
     legalOperatorInfo,
     operatorIdentityInfo,
+    mediaSiteOperatorV1: status===200 && siteMode==='media' && opts.mediaTermsProbe ? mediaTermsOperatorV1_($) : null,
     policyContactV1: status === 200 ? extractPolicyContactV1_($, finalUrl || url) : null,
     ...(operatorPolicyObservationV1 ? { operatorPolicyObservationV1 } : {}),
     ...(opts.collectOperatorSecondPageCompanyProfileLink===true && status===200 && finalUrl===url && /^https:\/\//.test(url)
@@ -9589,6 +9638,7 @@ function compactSubpageJsonLdObservation_(page) {
     jsonldScanComplete: page && page.ok === true && typeof page.jsonldScanComplete === 'boolean' ? page.jsonldScanComplete : null,
     jsonldParseErrors: page && Number.isInteger(page.jsonldParseErrors) ? page.jsonldParseErrors : null,
     jsonldObservationScope: page && page.jsonldObservationScope || null,
+    productDetailQualityV1: page?.productDetailQualityV1 || null,
     jsonldTypeCounts: rawCounts,
     breadcrumbListCount,
     listItemCount,
@@ -10789,6 +10839,7 @@ function buildSubpageSignalsV1FromSubpageObservation_(payload) {
         jsonldScanComplete: typeof page.jsonldScanComplete === 'boolean' ? page.jsonldScanComplete : null,
         jsonldParseErrors: Number.isInteger(page.jsonldParseErrors) ? page.jsonldParseErrors : null,
         jsonldObservationScope: page.jsonldObservationScope || null,
+        productDetailQualityV1: page?.productDetailQualityV1 || null,
         productJsonLdObserved: Array.isArray(page.jsonldTypes) ? true : null,
         hasProductJsonLd: page.hasProductJsonLd === true ? true : null,
         hasProductPrice: typeof page.hasProductPrice === 'boolean' ? page.hasProductPrice : null,
@@ -12764,7 +12815,7 @@ function isCorroboratedCorporateSameOriginCompanyProfileRelationV1_(candidate, o
       const entry = new URL(opts.entryKey), discoveredEntry = new URL(candidate.entryKey);
       if (entry.protocol !== 'https:' || entry.origin !== sourceOrigin || (entry.pathname !== '/' &&
           !(opts.siteMode === 'media' && identity.telephone && identity.sourceUrl === candidateUrl &&
-            isCompanyProfileRouteV1_(candidatePath) && navWitness && footerWitness)) || entry.search || entry.hash ||
+            isCompanyProfileRouteV1_(candidatePath) && navWitness)) || entry.search || entry.hash ||
           entry.username || entry.password || discoveredEntry.href !== entry.href) return false;
       const scoped = witnesses.filter(w => isCompanyWitness(w) && w.sourceEntryUrl === entry.href);
       if (!navWitness) {
@@ -14424,6 +14475,9 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
     if (!operatorIdentityInfo) {
       const operatorCandidates = operatorSelectionPlan.selected;
       let operatorCandidate = operatorCandidates[0] || null;
+      if (!operatorCandidate && siteMode==='media') {
+        operatorCandidate=await mediaTermsCandidateV1_(geoSignalsV1,normalized.topUrl,opts,lightBudget);
+      }
       if (operatorCandidate?.footerOwner && (opts.executionAuth || operatorCandidates.length !== 1 ||
           operatorCandidate.operatorProfileEntryUrl !== normalized.topUrl || opts.entryKey !== normalized.topUrl ||
           !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(opts.sourceRunId||'')))) operatorCandidate = null;
@@ -14927,6 +14981,20 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
         }
       } catch (_) {}
     }
+    if (selectedOperatorIdentityCandidate?.mediaTermsName) {
+      const candidate=selectedOperatorIdentityCandidate;
+      const valid=operatorIdentityInfo?.hasOperatorInfo && operatorIdentityInfo.hasAddress &&
+        operatorIdentityInfo.hasCompanyName && operatorIdentityInfo.observationComplete && !operatorIdentityInfo.conflict &&
+        operatorIdentityInfo.sourceUrl?.startsWith(candidate.url) &&
+        !operatorIdentityFieldsConflict_(operatorIdentityInfo,{companyName:candidate.mediaTermsName});
+      if (!valid) {
+        operatorIdentityInfo=null;
+        operatorIdentityProbe.reason='media_profile_unverified';
+      } else {
+        operatorIdentityProbe.termsUrl=candidate.mediaTermsUrl;
+        operatorIdentityProbe.reason='media_terms_profile_match';
+      }
+    }
     // Fetching a formal profile and accepting its identity are separate decisions.
     // Reuse the name-conflict contract; independent coverage addresses/phones
     // neither supply formal authority nor invalidate an explicit company relation.
@@ -15012,7 +15080,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
               ? 'hub_candidate_missing'
               : (operatorIdentityProbe && /conflict/i.test(String(operatorIdentityProbe.reason || ''))
                 ? 'operator_probe_conflict' : 'operator_probe_incomplete')))));
-    const operatorProbeCandidateCount = operatorSelectionPlan
+    const operatorProbeCandidateCount = selectedOperatorIdentityCandidate?.mediaTermsName ? 1 : operatorSelectionPlan
       ? operatorSelectionPlan.eligibleCandidateCount : 0;
     // Presence-only handoff contract for the GAS light bridge.  It deliberately
     // carries neither company name, address, nor telephone.
