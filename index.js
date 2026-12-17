@@ -19035,6 +19035,38 @@ async function observeCoverageObservationV2Candidates_(context, urls, lightBudge
   return rows;
 }
 
+// Only positive evidence from an explicitly linked FAQ. Never send entry credentials.
+async function linkedFaqEvidenceV2_(entry, origin, context, budget) {
+  let isolated;
+  try {
+    const link = (entry.faqLinks || []).find(a =>
+      /^(?:FAQ|Q&A|よくあるご?質問)(?:一覧)?$/i.test(String(a.text || a.aria || '').replace(/\s/g,'')) &&
+      /^https:\/\//i.test(a.href));
+    if (!link || !context.browser || !isCoverageObservationV2CompletePage_(entry)) return null;
+    const target = new URL(link.href);
+    const entryUrl = normalizeCoverageObservationV2Url_(origin, entry.url);
+    if (!entryUrl || !entry.url || target.origin === origin || target.username || target.password ||
+        target.port || target.search || /(?:logout|delete|submit|unsubscribe|checkout)/i.test(target.pathname) ||
+        !validateSafeSubpageFetchUrlV1_(target.href).ok ||
+        getLightBudgetRemainingMs_(budget,LIGHT_CORE_RESPONSE_RESERVE_MS)<1500) return null;
+    target.hash = '';
+    isolated = await context.browser().newContext({serviceWorkers:'block',acceptDownloads:false});
+    await installPlaywrightSsrfUrlGuardV1_(isolated);
+    await isolated.route('**/*', route => {
+      const request = route.request();
+      if (!['GET','HEAD'].includes(request.method()) ||
+          (request.isNavigationRequest() && request.url() !== target.href)) return route.abort();
+      return route.fallback();
+    });
+    const [row] = await observeCoverageObservationV2Candidates_(isolated,[target.href],budget,{faq:true});
+    if (!isCoverageObservationV2CompletePage_(row) || row.faqContent !== true || !row.url ||
+        new URL(row.url).href !== target.href) return null;
+    return {source:'linked_faq',entryUrl,url:target.href,requestedUrl:target.href,
+      checked:true,completeness:'complete',limited:false,faqContent:true};
+  } catch (_) { return null; }
+  finally { if (isolated) await isolated.close().catch(()=>{}); }
+}
+
 async function collectCoverageObservationsV2_(geoSignalsV1, page, pageUrl, context, lightBudget) {
   let origin = '';
   try { origin = new URL(String(pageUrl || '')).origin; } catch (_) {}
@@ -19118,6 +19150,15 @@ async function collectCoverageObservationsV2_(geoSignalsV1, page, pageUrl, conte
       { independentSubpageScope: usingReusableBreadcrumbRows, entryUrl: breadcrumbBaseUrl }),
     htmlSitemapCandidateDiscoveryV1: buildHtmlSitemapCandidateDiscoveryV1_(entry, sitemapUrls)
   };
+  const faq = observations.faqObservationV2;
+  if (candidateComplete && !faqUrls.length && faq.value == null &&
+      faq.candidates.failureKind === 'faq_link_candidate_unresolved') {
+    const linked = await linkedFaqEvidenceV2_(entry,origin,context,lightBudget);
+    if (linked) {
+      faq.positiveEvidence = linked;
+      faq.value = true;
+    }
+  }
   if (!geoSignalsV1 || typeof geoSignalsV1 !== 'object') return observations;
   geoSignalsV1.coverageSignals = Object.assign({}, geoSignalsV1.coverageSignals || {}, observations);
   geoSignalsV1.coverage = geoSignalsV1.coverage && typeof geoSignalsV1.coverage === 'object' ? geoSignalsV1.coverage : {};
@@ -32452,6 +32493,7 @@ module.exports.__lightBudgetTestHooks = {
   PRIMARY_MESSAGE_OBSERVATION_V2_AUTHORITY_,
   selectCoverageObservationV2Candidates_,
   detectFaqContentV2_,
+  linkedFaqEvidenceV2_,
   buildFaqObservationV2_,
   buildServiceContentObservationV2_,
   buildBreadcrumbObservationV2_,
