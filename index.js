@@ -5179,6 +5179,23 @@ function extractContactSignalsFromHtml_(html, sourceUrl, status = 200, opts = {}
   const empty = { hasPhone: false, telephone: null, observationComplete: false };
   try {
     const $ = cheerio.load(String(html || ''));
+    // 規約と記事の発行元が一致した媒体に限り、独立した店舗紹介の連絡先を除外。
+    let articleStoreBlocks=0;
+    if (opts.currentEntryScope && opts.mediaTermsName) {
+      const owner=opts.mediaTermsName.normalize('NFKC').replace(/\s/g,'').replace(/^(株式会社|合同会社|有限会社)/,'');
+      const blocks=$('article p,[itemprop="articleBody"] p,[class*="article"] p').filter((_,el)=>{
+        const block=$(el), text=block.text().normalize('NFKC').trim();
+        if (!owner || text.replace(/\s/g,'').includes(owner) || /本社|運営|所在地|発行元|編集部|会社概要|株式会社|合同会社|有限会社/.test(text) ||
+            block.closest('header,footer,address,[role="contentinfo"],[itemtype*="Organization"]').length ||
+            block.find('iframe,frame,object,address,script,[itemprop]').length) return false;
+        return /^[■◆●]?[^\n]{2,85}店\s*住所\s*:/u.test(text) && /(?:TEL|電話)\s*:/i.test(text) &&
+          /営業時間(?:\s*:|・休業日)/.test(text) && (text.match(/住所/g)||[]).length===1;
+      });
+      if (blocks.length>=2) {
+        articleStoreBlocks=blocks.length;
+        blocks.remove();
+      }
+    }
     const normalizePhone = v => normalizeSubpageJsonLdText(v)
       .replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
       .replace(/[ー‐‑‒–—−]/g, '-')
@@ -5256,7 +5273,7 @@ function extractContactSignalsFromHtml_(html, sourceUrl, status = 200, opts = {}
       hasPhone: !!telephone,
       telephone: telephone || null,
       // 可視の単一footer住所は既知の陽性。不在の確定には引き続き本文全体の完了が必要。
-      ...(opts.currentEntryScope === true ? { contactCandidates, hasAddress, address, addressAbsent, addressObservationComplete: documentObservationComplete && (!!address || bodyObservationComplete), unclassifiedFrameCount: body.find('iframe,frame,frameset,template[shadowrootmode]').length, scope: 'current_html_plus_structured_organization_signals' } : {}),
+      ...(opts.currentEntryScope === true ? { articleStoreBlocks, contactCandidates, hasAddress, address, addressAbsent, addressObservationComplete: documentObservationComplete && (!!address || bodyObservationComplete), unclassifiedFrameCount: body.find('iframe,frame,frameset,template[shadowrootmode]').length, scope: 'current_html_plus_structured_organization_signals' } : {}),
       observationComplete: bodyObservationComplete && (!!telephone || !potentialPhone)
     };
   } catch (_) {
@@ -6935,11 +6952,12 @@ async function fetchSubpagePlaywrightScopedLightOnce_(url, opts = {}) {
     const status = response && typeof response.status === 'function' ? response.status() : null;
     const finalUrl = typeof page.url === 'function' ? page.url() || url : url;
     if (opts.operatorIdentitySourceType==='company_profile' && opts.highConfidenceCompanyProfile===true) {
+      if (opts.mediaProfile && (status!==200 || finalUrl!==url)) return {ok:false,url,finalUrl,status,error:'profile_response_ineligible',errorStage:'fetch'};
       if (!status || status<200 || status>=300 || new URL(finalUrl).origin!==new URL(url).origin) throw new Error('operator_render_response_not_eligible');
       await page.waitForLoadState('domcontentloaded',{timeout:Math.max(1,Math.min(4000,(opts.timeout||8000)-(Date.now()-pageStartedAt)))});
       await page.waitForLoadState('networkidle',{timeout:Math.max(1,Math.min(2500,(opts.timeout||8000)-(Date.now()-pageStartedAt)))}).catch(()=>{});
       const renderedUrl=page.url();
-      if (new URL(renderedUrl).origin!==new URL(url).origin) throw new Error('operator_render_origin_changed');
+      if ((opts.mediaProfile && renderedUrl!==url) || new URL(renderedUrl).origin!==new URL(url).origin) throw new Error('operator_render_origin_changed');
       const html=await page.content();
       if (Buffer.byteLength(html,'utf8')>SUBPAGE_HTML_MAX_BYTES_V1_) throw new Error('html_body_too_large');
       return Object.assign(parseSubpageJsonLdLightHtml(url,renderedUrl,status,html,opts.siteMode,opts),{observationMethod:'playwright_scoped_operator_landing',observationSource:'same_run_rendered_operator_landing'});
@@ -14589,6 +14607,16 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
           } catch (_) { operatorPage = null; } finally { delete profileHtml.html; }
         }
         operatorIdentityProbe.reusedCoverageHtml = operatorPage?.ok === true;
+        if (!operatorPage && operatorCandidate.mediaTermsName && !opts.executionAuth && opts.context) {
+          const timeout=lightBudget ? takeLightBudgetTimeoutMs_(lightBudget,'operator_landing_render',8000,LIGHT_RESPONSE_CLEANUP_RESERVE_MS,1000) : 8000;
+          if (timeout>0) {
+            operatorIdentityProbe.renderedLandingAttempted=true;
+            operatorPage=await fetchSubpagePlaywrightScopedLightOnce_(operatorCandidate.url,{
+              ...operatorOptions,context:opts.context,timeout,mediaProfile:true
+            });
+            operatorIdentityProbe.renderedLandingResult=operatorPage?.ok?'fetched':'failed';
+          }
+        }
         if (!operatorPage) {
           const operatorProbeResult = await fetchSubpageHtmlLightUrls_([operatorCandidate.url], operatorOptions);
           operatorPage = operatorProbeResult?.pages?.[0] || null;
@@ -14607,7 +14635,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
         let completedOperatorProbePath = [];
         let completedOperatorProbeCandidate = operatorCandidate;
         operatorIdentityProbe.totalOperatorProbeCount = 1;
-        if (operatorProbeSourceType==='company_profile' && operatorRelationEvidence && operatorPage && operatorPage.ok===true &&
+        if (!operatorIdentityProbe.renderedLandingAttempted && operatorProbeSourceType==='company_profile' && operatorRelationEvidence && operatorPage && operatorPage.ok===true &&
             !(operatorPage.operatorIdentityInfo && operatorPage.operatorIdentityInfo.hasOperatorInfo===true) &&
             !(operatorPage.companyProfileDetailLinks||[]).length && !(operatorPage.companyProfileHubLinks||[]).length && opts.context) {
           const renderMs=lightBudget ? takeLightBudgetTimeoutMs_(lightBudget,'operator_landing_render',8000,LIGHT_RESPONSE_CLEANUP_RESERVE_MS,1000) : 8000;
@@ -14625,6 +14653,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
           : String(operatorPage && operatorPage.error || `${operatorProbeSourceType}_fetch_failed`);
         operatorIdentityProbe.firstProbeResult = operatorPage && operatorPage.ok === true ? 'fetched' : 'fetch_failed';
         operatorIdentityProbe.landingProbeResult = operatorIdentityProbe.firstProbeResult;
+        if (operatorCandidate.mediaTermsName) operatorIdentityProbe.profileHttpStatus=operatorPage?.status||null;
         operatorIdentityProbe.landingProbeErrorCode = normalizeOperatorIdentityProbeErrorCodeV1_(operatorPage);
       let rawOperatorIdentity = operatorPage && (operatorProbeSourceType === 'legal'
         ? operatorPage.legalOperatorInfo
@@ -15282,13 +15311,13 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
             legacyComplete: document.readyState === 'complete' && customShadowCount === 0,
             complete: customShadowCount === emptyAnnouncementCount };
         });
-        const scanned = extractContactSignalsFromHtml_(entryDom.observationHtml, entryDom.url, 200, { currentEntryScope: true });
+        const scanned = extractContactSignalsFromHtml_(entryDom.observationHtml, entryDom.url, 200, { currentEntryScope: true, mediaTermsName:siteMode==="media" && operatorIdentityInfo?.hasOperatorInfo && !operatorIdentityInfo.conflict ? selectedOperatorIdentityCandidate?.mediaTermsName : null });
         const legacyScan = extractContactSignalsFromHtml_(entryDom.html, entryDom.url);
         const entryScopeComplete = isCoverageObservationV2StableDocumentState_(entryDom.readyState) && entryDom.complete && (!lightBudget || getLightBudgetRemainingMs_(lightBudget, LIGHT_CORE_RESERVE_MS) > 0);
         entryPhoneObservation = { legacyComplete: entryDom.legacyComplete && entryDom.legacyFramesComplete && legacyScan.observationComplete, sourceRunId: opts.sourceRunId, url: entryDom.url, scope: scanned.scope, contactCandidates: scanned.contactCandidates, address: scanned.address, addressAbsent: scanned.addressAbsent, addressComplete: entryScopeComplete && scanned.addressObservationComplete, hasPhone: scanned.hasPhone, telephone: scanned.telephone, complete: entryScopeComplete && scanned.observationComplete };
         Object.assign(contactObservationAudit, { readyState: entryDom.readyState, customShadowCount: entryDom.customShadowCount, emptyAnnouncementCount: entryDom.emptyAnnouncementCount, nonRenderedFrameCount: entryDom.nonRenderedFrameCount,
           entryMatches: discoverSubpageCandidateKey(entryDom.url) === discoverSubpageCandidateKey(opts.entryKey || normalized.topUrl),
-          unclassifiedFrameCount: scanned.unclassifiedFrameCount, scanComplete: scanned.observationComplete === true,
+          articleStoreBlocks:scanned.articleStoreBlocks, unclassifiedFrameCount: scanned.unclassifiedFrameCount, scanComplete: scanned.observationComplete === true,
           addressAbsent: scanned.addressAbsent === true, addressComplete: entryPhoneObservation.addressComplete === true, phoneAbsent: scanned.hasPhone === false, entryComplete: entryPhoneObservation.complete === true });
       } catch (_) { contactObservationAudit.errorCode = 'entry_dom_scan_failed'; }
     }

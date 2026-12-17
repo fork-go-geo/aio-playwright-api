@@ -48,3 +48,13 @@ assert.equal(resolve({...identity,companyName:'株式会社別会社'}).info,nul
 const matched={...identity,sourceUrl:publisher.url,hasCompanyName:true,hasOperatorInfo:true,hasAddress:true,observationComplete:true};
 assert.equal(resolve(matched).info.address,identity.address);
 assert.equal(resolve({...matched,sourceUrl:base}).info.hasAddress,false);
+{
+  const shop=name=>'<p>'+name+'店<br>住所：東京都港区南青山5-8-1<br><a href="tel:0312345678">TEL：03-1234-5678</a><br>営業時間：11時</p>';
+  const pair=shop('青山')+shop('東京');
+  const scan=(html,mediaTermsName='株式会社出版社')=>h.extractContactSignalsFromHtml_('<html><body><article>'+html+'</article></body></html>',base,200,{currentEntryScope:true,mediaTermsName});
+  assert.equal(scan(pair).articleStoreBlocks,2);
+  assert.equal(scan(pair,null).articleStoreBlocks,0);
+  assert.equal(scan(shop('青山')).articleStoreBlocks,0);
+  assert.equal(scan(pair+shop('出版社')).articleStoreBlocks,2);
+  assert.equal(scan(pair+'<iframe src="/unknown"></iframe>').addressObservationComplete,false);
+}
