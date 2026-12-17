@@ -4948,6 +4948,13 @@ function headquartersEvidenceV1_($, sourceUrl) {
     } catch (_) {}
   });
   const result={link:links.size===1?[...links][0]:null};
+  const names=$('tr').filter((_,row)=>/^(社名|会社名|商号)$/.test($(row).children('th,td').first().text().trim()));
+  if (names.length===1 && names.children('th,td').length===2) {
+    const cell=names.children('th,td').last().clone();
+    cell.find('script,style,[hidden],[aria-hidden=true]').remove();
+    cell.find('br').replaceWith(' ');
+    result.nameField=normalizeSubpageJsonLdText(cell.text()).slice(0,300);
+  }
   const headings=$('h2,h3,h4,dt').filter((_,el)=>/^本社(?:所在地)?$/.test($(el).text().trim()));
   if (profiles.size!==1 || headings.length!==1 || !/^本社/.test($('h1').first().text().trim())) return result;
   const block=headings.first().nextUntil('h1,h2,h3,h4,dt').clone();
@@ -12985,6 +12992,25 @@ function attachOperatorIdentityProbeProvenance_(identity, candidate, opts = {}) 
 // state without becoming an identity authority itself.
 const OPERATOR_IDENTITY_OBSERVATION_AUTHORITY_V1 = 'geoSignalsV1_operator_identity_v1';
 // Apply existing current-entry evidence without restarting discovery or fetching.
+// 同一社名欄の和英併記と、当該サイト自身のpublisherだけを照合する。
+function matchesBilingualPublisherV1_(profile,publisher,field,origin) {
+  if (!field || !profile?.hasOperatorInfo || !profile.hasAddress || profile.conflict ||
+      profile.provenance?.source!=='bounded_company_profile_probe' ||
+      profile.identityEvidenceV1?.relationSource!=='nav_footer_corroborated_company_profile_relation' ||
+      profile.identityEvidenceV1?.candidateSourceUrl!==profile.sourceUrl ||
+      !String(profile.sourceUrl).startsWith(origin+'/') ||
+      publisher?.extractionMethod!=='entry_jsonld_publisher' ||
+      publisher.identityEvidenceV1?.relationSource!=='explicit_entry_jsonld_publisher' ||
+      publisher.identityEvidenceV1?.relationSourceOrigin!==origin) return false;
+  const norm=v=>normalizeSubpageJsonLdText(String(v||'').normalize('NFKC')).toLowerCase();
+  const legal=norm(profile.companyName), full=norm(field);
+  const short=legal.replace(/^(株式会社|合同会社|有限会社)\s*/,'');
+  if (short===legal || !/[一-龥ぁ-んァ-ヶ]/.test(short) || !full.startsWith(legal)) return false;
+  const english=full.slice(legal.length).trim();
+  return /^[a-z][a-z0-9 &.,'-]{1,100}\s(?:inc\.?|corp\.?|corporation|ltd\.?|limited)$/.test(english) &&
+    norm(publisher.companyName)===short+' '+english;
+}
+
 function applyObservedEntryOperatorDeclarationV1_(declaration, opts, normalized, state) {
   let { operatorIdentityInfo, legalOperatorInfo, operatorIdentityProbe } = state;
   const declarationEvidence = declaration && declaration.identityEvidenceV1;
@@ -12994,7 +13020,8 @@ function applyObservedEntryOperatorDeclarationV1_(declaration, opts, normalized,
     const declaredIdentity = normalizeOperatorIdentityInfo_(declaration, 'company_profile', {relationEvidence:declarationEvidence});
     if (declaration.conflict === true || (declaredIdentity &&
         [operatorIdentityInfo,legalOperatorInfo].some(info => info &&
-          (info.conflict === true || operatorIdentityFieldsConflict_(info, declaredIdentity))))) {
+          (info.conflict === true || (operatorIdentityFieldsConflict_(info, declaredIdentity) &&
+            !(info===operatorIdentityInfo && matchesBilingualPublisherV1_(info,declaredIdentity,state.nameField,normalized.origin))))))) {
       operatorIdentityInfo = Object.assign({}, operatorIdentityInfo || declaration, {hasOperatorInfo:false,conflict:true});
       if (legalOperatorInfo) legalOperatorInfo = Object.assign({}, legalOperatorInfo, {hasOperatorInfo:false,conflict:true});
       operatorIdentityProbe.reason = 'entry_operator_declaration_conflict';
@@ -14315,6 +14342,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
     // Reused coverage pages do not carry an explicit analysed-brand-to-company
     // relation. Keep their result for diagnosis, but never use it to bypass
     // the bounded relation-backed identity probe.
+    let profileNameField=null;
     let operatorIdentityInfo = legalOperatorInfo && legalOperatorInfo.hasOperatorInfo === true
       ? normalizeOperatorIdentityInfo_(legalOperatorInfo, 'legal')
       : null;
@@ -14493,7 +14521,10 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
         operatorIdentityProbe.totalOperatorProbeCount++;
         operatorIdentityProbe.headquartersUrl=officeUrl;
         operatorIdentityProbe.headquartersResult=bound?'confirmed':office?.ok?'unconfirmed':'failed';
-        if (bound) rawOperatorIdentity=bound;
+        if (bound) {
+          rawOperatorIdentity=bound;
+          profileNameField=operatorPage.headquartersEvidence.nameField;
+        }
       }
       operatorIdentityProbe.firstProbeFormalRecord = rawOperatorIdentity && rawOperatorIdentity.hasOperatorInfo === true;
       if (rawOperatorIdentity) {
@@ -14821,7 +14852,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
     const officeProfile=operatorIdentityProbe.headquartersResult==='confirmed'?operatorIdentityInfo:null;
     ({ operatorIdentityInfo, legalOperatorInfo, operatorIdentityProbe } = applyObservedEntryOperatorDeclarationV1_(
       geoSignalsV1.entryOperatorDeclarationV1, opts, normalized,
-      { operatorIdentityInfo, legalOperatorInfo, operatorIdentityProbe }
+      { operatorIdentityInfo, legalOperatorInfo, operatorIdentityProbe, nameField:profileNameField }
     ));
     if (officeProfile?.hasAddress && !officeProfile.conflict && operatorIdentityInfo?.hasOperatorInfo &&
         !operatorIdentityInfo.conflict && !operatorIdentityFieldsConflict_(officeProfile,operatorIdentityInfo) &&

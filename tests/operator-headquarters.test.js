@@ -35,3 +35,11 @@ for(const name of ['架空広告社株式会社','株式会社架空広告社グ
  assert.equal(signals.trustSignals.operatorIdentityProbe.totalOperatorProbeCount,2);assert.equal(counts.requests.filter(url=>url===office).length,1);
  assert.equal(info?.hasOperatorInfo,true);assert.equal(info.addressSourceUrl,office);assert.equal(info.hasAddress,true);
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+const bilingual=(name,field=parse(outline,a).headquartersEvidence.nameField,conflict=false)=>{
+ const profile={...bind(a,b),conflict,sourceUrl:outline,provenance:{source:'bounded_company_profile_probe'},identityEvidenceV1:{candidateSourceUrl:outline,relationSource:'nav_footer_corroborated_company_profile_relation'}};
+ return h.applyObservedEntryOperatorDeclarationV1_({observed:true,observationComplete:true,companyName:name,sourceUrl:entry,extractionMethod:'entry_jsonld_publisher',identityEvidenceV1:{entryKey:entry,sourceRunId:run,currentRun:true,explicit:true,relationSource:'explicit_entry_jsonld_publisher',relationSourceOrigin:origin}},{entryKey:entry,sourceRunId:run},h.normalizeDiscoverTopUrl(entry),{operatorIdentityInfo:profile,operatorIdentityProbe:{},nameField:field}).operatorIdentityInfo;
+};
+const both='架空広告社 EXAMPLE INC.';
+assert.equal(bilingual(both).hasOperatorInfo,true);
+for(const other of [bilingual('他社 EXAMPLE INC.'),bilingual('架空広告社 OTHER INC.'),bilingual(both,''),bilingual(both,undefined,true)])assert.equal(other.conflict,true);
