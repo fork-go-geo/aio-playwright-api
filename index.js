@@ -3370,6 +3370,7 @@ function isBlockedSubpageJsonLdHost(hostname) {
 }
 
 function collectSubpageJsonLdTypes(node, out, depth = 0, products) {
+  if (depth > 10 && node && typeof node==='object' && products) products.truncated=true;
   if (!node || depth > 10) return;
   if (Array.isArray(node)) {
     node.forEach(item => collectSubpageJsonLdTypes(item, out, depth + 1, products));
@@ -3383,6 +3384,7 @@ function collectSubpageJsonLdTypes(node, out, depth = 0, products) {
     const normalized = normalizeSubpageJsonLdType(type);
     if (normalized) out.push(normalized);
   });
+  if (products && node['@graph'] && !Array.isArray(node['@graph'])) products.truncated=true;
   if (Array.isArray(node['@graph'])) {
     node['@graph'].forEach(item => collectSubpageJsonLdTypes(item, out, depth + 1, products));
   }
@@ -6039,6 +6041,10 @@ function parseSubpageJsonLdLightHtml(url, finalUrl, status, html, siteMode, opts
         type: $(el).attr('typeof') || '', vocab: $(el).closest('[vocab]').attr('vocab') || '',
         prefix: $(el).closest('[prefix]').attr('prefix') || ''
       }))),
+    // Product の走査完了は空のJSON-LDを要求する従来のパンくず判定と分離する。
+    productScanComplete: siteMode==='ec' && status===200 && bodyTextLength>0 && !parseErrors && !products.truncated &&
+      jsonLdItems.length===$('script[type*="ld+json" i]').length &&
+      classifyBrowserEntryDocumentHealthV1_({observed:{h1:{values:h1Texts},primaryMessageObservationSeedV2:{text:normalizeSubpageJsonLdText($('body').text())}}},{title,bodyTextLength},{browserStatus:status})==='normal',
     jsonldScanAttempted: true,
     // Only an empty, healthy HTML scan authorizes a new absence claim.
     // Existing type traversal can truncate nested JSON-LD and is not completion proof.
@@ -6046,13 +6052,13 @@ function parseSubpageJsonLdLightHtml(url, finalUrl, status, html, siteMode, opts
       classifyBrowserEntryDocumentHealthV1_({ observed: { h1: { values: h1Texts }, primaryMessageObservationSeedV2: { text: normalizeSubpageJsonLdText($('body').text()) } } }, { title, bodyTextLength }, { browserStatus: status }) === 'normal',
     jsonldParseErrors: parseErrors,
     jsonldObservationScope: 'fetched_html_ldjson',
-    productDetailQualityV1: status===200 && !parseErrors && productOfferingSignal.hasProductOffering===true &&
+    productDetailQualityV1: status===200 && !products.truncated && !parseErrors && productOfferingSignal.hasProductOffering===true &&
       isEcProductDetailCandidate_({url:finalUrl||url}) ? productDetailQualityV1_(products) : null,
     jsonldTypeCounts,
     breadcrumbListCount: Number(jsonldTypeCounts.BreadcrumbList || 0),
     listItemCount: Number(jsonldTypeCounts.ListItem || 0),
     hasBreadcrumbJsonLd: lowerTypes.has('breadcrumblist'),
-    hasProductJsonLd: lowerTypes.has('product') || lowerTypes.has('offer'),
+    hasProductJsonLd: lowerTypes.has('product'),
     hasProductPrice: productPriceSignal.hasProductPrice,
     productPriceObservationComplete: productPriceSignal.productPriceObservationComplete,
     productPriceSignalSource: productPriceSignal.productPriceSignalSource,
@@ -7283,6 +7289,7 @@ async function fetchSubpagePlaywrightScopedLightOnce_(url, opts = {}) {
             type: el.getAttribute('typeof') || '', vocab: el.closest('[vocab]')?.getAttribute('vocab') || '',
             prefix: el.closest('[prefix]')?.getAttribute('prefix') || ''
           })),
+        emptyProductScan: !document.querySelector('script[type*="ld+json" i]') && document.readyState!=='loading',
         jsonldTypes: Array.from(new Set(jsonldTypes.filter(Boolean))).slice(0, 50),
         hasBreadcrumbUi,
         breadcrumbUiSource,
@@ -7466,6 +7473,9 @@ async function fetchSubpagePlaywrightScopedLightOnce_(url, opts = {}) {
       externalLinkCount: Number(observed.externalLinkCount || 0),
       bodyTextLength: Number(observed.bodyTextLength || 0),
       sampledText: normalizeSubpageJsonLdText(observed.sampledText).slice(0, 500),
+      productScanComplete: opts.siteMode==='ec' && status===200 && !observed.error && observed.emptyProductScan===true &&
+        observed.bodyTextLength>0 && !isEcProductDetailCandidate_({url:finalUrl,title:observed.title}) &&
+        classifyBrowserEntryDocumentHealthV1_({observed:{h1:{values:observed.h1Texts},primaryMessageObservationSeedV2:{text:observed.sampledText}}},{title:observed.title,bodyTextLength:observed.bodyTextLength},{browserStatus:status})==='normal',
       scopedExtractionSource: 'playwright_scoped_light',
       scopedTextSource: scopedAudit.textProbe && scopedAudit.textProbe.selectedTextSource || '',
       scopedHeadingSource: scopedAudit.headingProbe && scopedAudit.headingProbe.selectedHeadingSource || '',
@@ -9567,6 +9577,11 @@ async function fetchSubpageJsonLdLightOnce_(url, opts = {}) {
       h1Texts: Array.isArray(observed && observed.h1Texts) ? observed.h1Texts.slice(0, 5) : [],
       h2Sample: Array.isArray(observed && observed.h2Sample) ? observed.h2Sample.slice(0, 5) : [],
       jsonldTypes: uniqueTypes,
+      // 描画後に本文を取得できた非商品ページ。商品詳細の未走査を欠落にはしない。
+      productScanComplete: opts.siteMode==='ec' && status===200 && observed.bodyTextLength>0 &&
+        ['interactive','complete'].includes(observed.readyState) && observed.domJsonLdScriptCount===0 &&
+        observed.deepJsonLdScriptCount===0 && !observed.shadowHostCount && !isEcProductDetailCandidate_({url:observedFinalUrl,title:observed.title}) &&
+        classifyBrowserEntryDocumentHealthV1_({observed:{h1:{values:observed.h1Texts}}},{title:observed.title,bodyTextLength:observed.bodyTextLength},{browserStatus:status})==='normal',
       inlineBreadcrumbFormat: inlineBreadcrumbFormat_(observed.inlineBreadcrumbNodes || []),
       jsonLdCount: Array.isArray(observed && observed.jsonldTexts) ? observed.jsonldTexts.length : uniqueTypes.length,
       jsonldTypeCounts,
@@ -9593,7 +9608,7 @@ async function fetchSubpageJsonLdLightOnce_(url, opts = {}) {
       waitStrategy: waitStrategyParts.join('+'),
       hasJsonLd: uniqueTypes.length > 0,
       hasBreadcrumbJsonLd: lowerTypes.has('breadcrumblist'),
-      hasProductJsonLd: lowerTypes.has('product') || lowerTypes.has('offer'),
+      hasProductJsonLd: lowerTypes.has('product'),
       hasFaqJsonLd: lowerTypes.has('faqpage'),
       hasArticleJsonLd: lowerTypes.has('article') || lowerTypes.has('newsarticle'),
       hasBlogPostingJsonLd: lowerTypes.has('blogposting'),
@@ -9673,6 +9688,7 @@ function compactSubpageJsonLdObservation_(page) {
     h1Texts: Array.isArray(page && page.h1Texts) ? page.h1Texts.slice(0, 5) : [],
     jsonldTypes: Array.isArray(page && page.jsonldTypes) ? page.jsonldTypes.slice(0, 50) : [],
     inlineBreadcrumbFormat: page && page.ok === true ? page.inlineBreadcrumbFormat || null : null,
+    productScanComplete: page?.ok===true && page.productScanComplete===true,
     jsonldScanAttempted: page && typeof page.jsonldScanAttempted === 'boolean' ? page.jsonldScanAttempted : null,
     jsonldScanComplete: page && page.ok === true && typeof page.jsonldScanComplete === 'boolean' ? page.jsonldScanComplete : null,
     jsonldParseErrors: page && Number.isInteger(page.jsonldParseErrors) ? page.jsonldParseErrors : null,
@@ -10874,6 +10890,7 @@ function buildSubpageSignalsV1FromSubpageObservation_(payload) {
         jsonLdCount: Number(page.jsonLdCount || page.jsonldCount || page.deepJsonLdScriptCount || jsonLdTypes.length || 0),
         hasJsonLd: page.hasJsonLd === true || jsonLdTypes.length > 0,
         inlineBreadcrumbFormat: page.inlineBreadcrumbFormat || null,
+        productScanComplete: page?.ok===true && page.productScanComplete===true,
         jsonldScanAttempted: typeof page.jsonldScanAttempted === 'boolean' ? page.jsonldScanAttempted : null,
         jsonldScanComplete: typeof page.jsonldScanComplete === 'boolean' ? page.jsonldScanComplete : null,
         jsonldParseErrors: Number.isInteger(page.jsonldParseErrors) ? page.jsonldParseErrors : null,
@@ -12947,7 +12964,7 @@ function buildObservedCompanyProfileHubDetailRelationEvidenceV1_(hubCandidate, h
         entryKey: entry.href, sourceRunId: run };
     } catch (_) { return null; }
   }
-  const namedService = siteMode === 'saas';
+  const namedService = siteMode === 'saas' || siteMode === 'ec';
   if (!namedService && String(siteMode || '').toLowerCase() !== 'corporate') return null;
   if (!hubCandidate || !hubPage || hubPage.ok !== true || !detailLink || !detailPage || detailPage.ok !== true) return null;
   if (!detailIdentity || detailIdentity.observed !== true || detailIdentity.conflict === true ||
@@ -12975,6 +12992,7 @@ function buildObservedCompanyProfileHubDetailRelationEvidenceV1_(hubCandidate, h
       // 独立したナビ・フッターの両方を、今回の会社詳細まで突合する。
       const link = opts.homeLink;
       if (!link || !detailIdentity.address || !opts.sourceRunId ||
+          (siteMode==='ec' && (!detailIdentity.telephone || hubCandidate.operatorPolicyContextV1 || hubCandidate.sellerName)) ||
           !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(opts.sourceRunId) ||
           hubCandidate.sourceRunId !== opts.sourceRunId || hubCandidate.entryKey !== opts.entryKey ||
           new URL(opts.entryKey).origin !== entry.origin || hubCandidate.url !== hub.href ||
@@ -20891,7 +20909,7 @@ async function buildGeoSignalsV1(page, url, opts = {}) {
           hasOrganization: hasJsonLd ? (typeSet.has('organization') || typeSet.has('corporation') || typeSet.has('localbusiness')) : false,
           hasBreadcrumbList: hasJsonLd ? typeSet.has('breadcrumblist') : false,
           hasFAQPage: hasJsonLd ? typeSet.has('faqpage') : false,
-          hasProductJsonLd: hasJsonLd ? (typeSet.has('product') || typeSet.has('offer')) : null,
+          hasProductJsonLd: hasJsonLd ? typeSet.has('product') : null,
           source: 'rendered_dom_jsonld_light',
           confidence: 'medium',
           observationLimited: true,
@@ -21548,7 +21566,7 @@ async function buildGeoSignalsV1(page, url, opts = {}) {
       hasFAQPage: balancedMode ? mergedJsonLdTypeClass.hasFAQPage : (observed.structuredData ? observed.structuredData.hasFAQPage : null),
       hasProductJsonLd: balancedMode
         ? (pickStructuredBool('hasJsonLd') === true
-          ? mergedJsonLdTypes.some(type => /^(?:product|offer)$/i.test(String(type || '').replace(/^https?:\/\/schema\.org\//i, '')))
+          ? mergedJsonLdTypes.some(type => /^product$/i.test(String(type || '').replace(/^https?:\/\/schema\.org\//i, '')))
           : null)
         : (observed.structuredData && typeof observed.structuredData.hasProductJsonLd === 'boolean'
           ? observed.structuredData.hasProductJsonLd
@@ -22691,7 +22709,7 @@ function buildStaticFallbackGeoSignalsPayload_(url, staticFetchResult, opts = {}
       hasOrganization: jsonLdTypes.some(t => /^(organization|corporation|localbusiness)$/i.test(t)),
       hasBreadcrumbList: jsonLdTypes.some(t => /^breadcrumblist$/i.test(t)),
       hasFAQPage: jsonLdTypes.some(t => /^faqpage$/i.test(t)),
-      hasProductJsonLd: hasJsonLd ? jsonLdTypes.some(t => /^(product|offer)$/i.test(t)) : null,
+      hasProductJsonLd: hasJsonLd ? jsonLdTypes.some(t => /^product$/i.test(t)) : null,
       source: 'top_page_static_html_fetch',
       confidence: hasJsonLd ? 'medium' : 'low',
       observationLimited: true,
@@ -22844,7 +22862,7 @@ function buildStaticFallbackGeoSignalsPayload_(url, staticFetchResult, opts = {}
     bodyTextLength: Number(signals.bodyTextLength || 0),
     jsonldCount: Number(signals.jsonLdCount || jsonLdTypes.length || 0),
     jsonldTypes: jsonLdTypes,
-    hasProductJsonLd: hasJsonLd ? jsonLdTypes.some(t => /^(product|offer)$/i.test(t)) : null,
+    hasProductJsonLd: hasJsonLd ? jsonLdTypes.some(t => /^product$/i.test(t)) : null,
     articleSignals,
     qualityStatus: staticFetchResult && staticFetchResult.success ? 'limited' : 'failed',
     coreSignalsReady: staticFetchResult && staticFetchResult.success === true,

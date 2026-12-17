@@ -293,8 +293,12 @@ for (const mode of ['ec','media','saas','shop_facility','generic']) {
  const c=candidate({sourceRunId:run,entryKey:entry});
  c.operatorIdentityNavigationWitnesses.forEach(w=>w.sourceEntryUrl=entry);
  const args={entryKey:entry,sourceRunId:run,homeLink:{href:entryOrigin+'/',text:'株式会社検証'}};
- const test=(change={},data={})=>hooks.buildObservedCompanyProfileHubDetailRelationEvidenceV1_(c,{ok:true,finalUrl:companyUrl},detailLink,
-   {ok:true,finalUrl:detailUrl},identity({companyName:'株式会社検証',sourceUrl:detailUrl,...data}),'saas',{...args,...change});
+ const test=(change={},data={},mode='saas')=>hooks.buildObservedCompanyProfileHubDetailRelationEvidenceV1_(c,{ok:true,finalUrl:companyUrl},detailLink,
+   {ok:true,finalUrl:detailUrl},identity({companyName:'株式会社検証',sourceUrl:detailUrl,...data}),mode,{...args,...change});
+ const ec=(change={},data={})=>test(change,{telephone:'03-1234-5678',...data},'ec');
+ assert.ok(ec());
+ for(const patch of [{sourceRunId:'old'},{homeLink:null},{homeLink:{href:entryOrigin+'/',text:'販売店」株式会社検証'}}])assert.equal(ec(patch),null);
+ for(const patch of [{address:''},{telephone:''},{conflict:true},{companyName:'株式会社別会社'}])assert.equal(ec({},patch),null);
  assert.ok(test());
  for(const patch of [{sourceRunId:'old'},{entryKey:entryOrigin+'/'},{homeLink:null},{homeLink:{href:entryOrigin+'/partners',text:'株式会社検証'}},{homeLink:{href:entryOrigin+'/',text:'代理店」株式会社検証'}}])
   assert.equal(test(patch),null);

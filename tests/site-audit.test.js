@@ -58,3 +58,12 @@ assert.equal(resolve({...matched,sourceUrl:base}).info.hasAddress,false);
   assert.equal(scan(pair+shop('出版社')).articleStoreBlocks,2);
   assert.equal(scan(pair+'<iframe src="/unknown"></iframe>').addressObservationComplete,false);
 }
+{
+ const url=base+'/products/1';
+ const scan=raw=>h.parseSubpageJsonLdLightHtml(url,url,200,'<body>商品情報<script type="application/ld+json">'+raw+'</script></body>','ec');
+ for(const [raw,complete,product] of [['{"@type":"Offer","price":200}',true,false],['{"@type":"Product","name":"机"}',true,true],['{',false,false],['',false,false],[JSON.stringify(Array.from({length:13}).reduce(x=>({child:x}),{'@type':'Product'})),false,false]]){
+  const parsed=scan(raw),page=h.buildSubpageSignalsV1FromSubpageObservation_({observations:[h.compactSubpageJsonLdObservation_(parsed)]}).pages[0];
+  assert.equal(page.productScanComplete,complete,raw);
+  assert.equal(page.hasProductJsonLd===true,product,raw);
+ }
+}
