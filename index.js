@@ -357,6 +357,21 @@ async function discoverSitemapFromOrigin_(origin, fetchText, options = {}) {
       result.url = targetUrl;
       result.httpStatus = status;
       result.discoveryMethod = candidate.method;
+      if (!rootOnly && options.entryUrl && status===200 && res.finalUrl===targetUrl) {
+        try {
+          const entry=new URL(options.entryUrl);
+          entry.hash='';
+          if (entry.origin===normalizedOrigin && new URL(targetUrl).origin===entry.origin &&
+              res.text.length<=2097152 && /<\/urlset>\s*$/i.test(res.text)) {
+            const $=cheerio.load(res.text,{xmlMode:true});
+            const rows=$('urlset > url').filter((_,el)=>$(el).children('loc').length===1 && $(el).children('loc').text().trim()===entry.href);
+            const dates=rows.children('lastmod');
+            const raw=dates.text().trim(), day=raw.slice(0,10);
+            if (rows.length===1 && dates.length===1 && /^20\d\d-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d))?$/.test(raw) &&
+                Date.parse(raw)<=Date.now() && new Date(day).toISOString().slice(0,10)===day) result.entryLastmod=day;
+          }
+        } catch (_) {} // XMLの存在確認は更新日抽出の成否から独立させる
+      }
       return true;
     }
     recordFailure(targetUrl, res);
@@ -395,6 +410,7 @@ function attachSitemapDiscoveryToGeoSignals_(geoSignalsV1, sitemapDiscovery) {
   const patch = {
     hasSitemapXml: exists,
     sitemapChecked: checked,
+    sitemapEntryLastmod: checked && exists===true && sitemapDiscovery.entryLastmod || null,
     ...(sitemapDiscovery.repeatFailures ? {repeatFailures:sitemapDiscovery.repeatFailures} : {}),
     sitemapExists: exists,
     sitemapXmlUrl: sitemapDiscovery.url || null,
@@ -13697,7 +13713,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
       staticFallback: effectiveStaticCandidateSubpageObservation
     });
     await attachNewsIndexFreshnessSignalsLight_(geoSignalsV1, discovered.candidates, {
-      siteMode,
+      siteMode, entryUrl:normalized.topUrl, page:opts && opts.page,
       context: opts && opts.context
     });
     emitHeavySiteAudit('discover_end', {
@@ -17315,7 +17331,7 @@ function buildNewsIndexFreshnessSignalsFromText_(text, sourceUrl) {
     const dateRe = /(?:\b20\d{2}[.\-\/]\d{1,2}[.\-\/]\d{1,2}\b|20\d{2}年\s*\d{1,2}月\s*\d{1,2}日)/g;
     const dates = Array.from(new Set((normalizedText.match(dateRe) || [])
       .map(normalizeFreshnessDateYmd_)
-      .filter(Boolean)))
+      .filter(day=>day && Date.parse(day)<=Date.now() && new Date(day).toISOString().slice(0,10)===day)))
       .sort();
     if (!dates.length) return null;
     return {
@@ -17358,13 +17374,8 @@ async function fetchNewsIndexFreshnessSignalsLight_(url, opts = {}) {
     const $ = cheerio.load(html);
     const bodyClone = $('body').first().clone();
     bodyClone.find('script,style,noscript,svg').remove();
-    const text = [
-      $('title').first().text(),
-      bodyClone.text(),
-      finalUrl,
-      url
-    ].join(' ');
-    return buildNewsIndexFreshnessSignalsFromText_(text, finalUrl || url);
+    if (opts.audit && bodyClone.text().trim()) opts.audit.index='no_date_static';
+    return buildNewsIndexFreshnessSignalsFromText_(bodyClone.text(), finalUrl || url);
   } catch (_) {
     return null;
   }
@@ -17411,14 +17422,9 @@ async function fetchNewsIndexFreshnessSignalsPlaywrightLight_(url, opts = {}) {
     let finalParsed = null;
     try { finalParsed = new URL(String(finalUrl || '')); } catch (_) {}
     if (finalParsed && finalParsed.origin !== initialUrl.origin) return null;
-    const text = await page.evaluate(() => {
-      const clean = value => String(value || '').replace(/\s+/g, ' ').trim();
-      return [
-        document.title || '',
-        document.body && (document.body.innerText || document.body.textContent) || '',
-        location.href || ''
-      ].map(clean).join(' ');
-    }).catch(() => '');
+    if (!response || !response.ok()) return null;
+    const text=await page.evaluate(()=>document.body && document.body.innerText || '').catch(()=>'');
+    if (opts.audit && text.trim()) opts.audit.index='no_date_rendered';
     const signals = buildNewsIndexFreshnessSignalsFromText_(text, finalUrl || url);
     if (signals) signals.extractionMethod = 'news_index_playwright_light';
     return signals;
@@ -17435,17 +17441,57 @@ async function attachNewsIndexFreshnessSignalsLight_(geoSignalsV1, candidates, o
     if (!geoSignalsV1 || typeof geoSignalsV1 !== 'object') return null;
     const siteMode = normalizeSubpageJsonLdText(opts && opts.siteMode || '').toLowerCase();
     if (siteMode === 'media') return null;
-    if (geoSignalsV1.freshnessOperationSignals && typeof geoSignalsV1.freshnessOperationSignals === 'object') {
+    if (geoSignalsV1.freshnessOperationSignals && (geoSignalsV1.freshnessOperationSignals.hasNewsDateEvidence===true || geoSignalsV1.freshnessOperationSignals.hasFreshnessSignal===true || geoSignalsV1.freshnessOperationSignals.hasUpdatedDateEvidence===true)) {
       return geoSignalsV1.freshnessOperationSignals;
     }
+    const audit=geoSignalsV1.freshnessProbe={entry:'not_checked',index:'no_candidate'};
+    let signals=null, indexUrl='';
+    if (opts.page && opts.entryUrl && typeof opts.page.evaluate==='function') {
+      try {
+        const result=await opts.page.evaluate(entry=>{
+          if (location.href.split('#')[0]!==entry.split('#')[0] || !document.body) return null;
+          const dates=[];
+          let href='';
+          for (const node of Array.from(document.querySelectorAll('h1,h2,h3,h4,[role=heading],a[href],time[itemprop=dateModified]')).slice(0,600)) {
+            if (!node.getClientRects().length || getComputedStyle(node).visibility==='hidden') continue;
+            if (node.tagName==='TIME') {
+              const value=node.getAttribute('datetime')||node.innerText;
+              if (/^20\d\d-\d\d-\d\d(?:T|$)/.test(value)) dates.push(value.slice(0,10));
+              continue;
+            }
+            if (!/^(?:新着情報|お知らせ|ニュースリリース|更新情報|ニュース|news|topics)(?:一覧)?$/i.test(node.innerText.trim())) continue;
+            if (node.tagName==='A') {
+              const link=new URL(node.href,location.href);
+              if (link.origin===location.origin && /^\/(?:[^/?#]+\/)*(?:news|topics|press|information|oshirase|release)(?:\/index\.html?|\/|\.html?)?$/i.test(link.pathname) && !link.search && link.pathname!==location.pathname) href=link.origin+link.pathname;
+              continue;
+            }
+            const list=node.nextElementSibling;
+            if (!list || !list.matches('ul,ol,dl,table,div')) continue;
+            for (const line of list.innerText.split('\n').slice(0,12)) {
+              const m=/^\s*(20\d\d[年.\/-]\d{1,2}[月.\/-]\d{1,2}日?)(?:\s|$)/.exec(line);
+              if (m) dates.push(m[1]);
+            }
+          }
+          return {dates:dates.slice(0,20),href};
+        },opts.entryUrl);
+        audit.entry=result?'no_date':'unavailable';
+        if (result) {
+          indexUrl=result.href;
+          const dates=result.dates.map(normalizeFreshnessDateYmd_).filter(day=>day && Date.parse(day)<=Date.now() && new Date(day).toISOString().slice(0,10)===day);
+          if (dates.length) {
+            signals=buildNewsIndexFreshnessSignalsFromText_(dates.join(' '),opts.entryUrl);
+            if (signals) { signals.source='entry_dom'; signals.extractionMethod='entry_dom'; audit.entry='observed'; }
+          }
+        }
+      } catch (_) {audit.entry='failed';}
+    }
     const candidate = pickNewsIndexFreshnessCandidate_(candidates);
-    if (!candidate) return null;
-    let signals = await fetchNewsIndexFreshnessSignalsLight_(candidate.url || candidate.href || '', { siteMode });
-    if (!signals) {
-      signals = await fetchNewsIndexFreshnessSignalsPlaywrightLight_(candidate.url || candidate.href || '', {
-        siteMode,
-        context: opts && opts.context
-      });
+    const url=candidate && (candidate.url || candidate.href) || indexUrl;
+    if (!signals && url) {
+      audit.index='failed';
+      signals=await fetchNewsIndexFreshnessSignalsLight_(url,{siteMode,audit});
+      if (!signals) signals=await fetchNewsIndexFreshnessSignalsPlaywrightLight_(url,{siteMode,context:opts.context,audit});
+      if (signals) audit.index='observed';
     }
     if (!signals) return null;
     geoSignalsV1.freshnessOperationSignals = signals;
@@ -23409,7 +23455,7 @@ async function collectLightPostCoverageSupplementals_(page, finalUrl, options = 
           return next?.finalUrl === url && ([404,410].includes(next.status) || (next.ok && next.status === 200 &&
             (next.sitemapRootObserved || looksLikeSitemapXml_(next.text || '', '')))) ? next : first;
         },
-        { timeoutMs, deadlineAt:Date.now() + Math.max(1, timeoutMs - 50), progress:sitemapProgress, parallelDeclared:true, sameOriginOnly:true,
+        { entryUrl:finalUrl, timeoutMs, deadlineAt:Date.now() + Math.max(1, timeoutMs - 50), progress:sitemapProgress, parallelDeclared:true, sameOriginOnly:true,
           robots:reuseRobots ? { ok:priorRobots.httpStatus === 200, status:priorRobots.httpStatus, sitemapUrls:priorRobots.sitemapUrls } : null });
     },
     {

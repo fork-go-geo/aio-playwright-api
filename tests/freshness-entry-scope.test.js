@@ -1,0 +1,20 @@
+const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
+const s=fs.readFileSync('index.js','utf8'),ctx={URL,cheerio:require('cheerio'),normalizeSubpageJsonLdText:x=>String(x||'').trim(),Date,setTimeout,clearTimeout,AbortController};
+vm.createContext(ctx);
+for(const [a,b] of [['const SITEMAP_DISCOVERY_PATHS =','function attachSitemapDiscoveryToGeoSignals_'],['function normalizeFreshnessDateYmd_','const LIGHT_MEDIA_FRESHNESS_ARTICLE_MAX_COUNT'],['function isNewsIndexFreshnessCandidate_','function attachMediaArticleLinkFreshnessSignals_']])vm.runInContext(s.slice(s.indexOf(a),s.indexOf(b,s.indexOf(a))),ctx);
+(async()=>{
+ const origin='https://sample.example',entryUrl=origin+'/a';
+ for(const [loc,date,ok] of [['/a','2025-03-01',true],['/b','2025-03-01',false],['/a','2025-02-29',false],['/a','2099-01-01',false]]){
+ const r=await ctx.discoverSitemapFromOrigin_(origin,async u=>({status:200,ok:true,finalUrl:u,text:'<urlset><url><loc>'+origin+loc+'</loc><lastmod>'+date+'</lastmod></url></urlset>'}),{entryUrl,robots:{ok:true,status:200,sitemapUrls:[]}});
+ assert.equal(r.exists,true);assert.equal(r.entryLastmod,ok?date:undefined);
+ }
+ for(const [label,expected] of [['2024年12月1日 更新','2024-12-01'],['2024年2月31日',null],['調査 2025年1月1日',null]]){
+ const g={},page={evaluate:async(fn,entry)=>{ctx.location={href:entry};ctx.getComputedStyle=()=>({visibility:'visible'});ctx.document={body:{},querySelectorAll:()=>[{getClientRects:()=>[1],tagName:'H2',innerText:'新着情報',nextElementSibling:{matches:()=>true,innerText:label}}]};return fn(entry)}};
+ const r=await ctx.attachNewsIndexFreshnessSignalsLight_(g,[],{entryUrl,page});
+ assert.equal(r&&r.latestDate,expected);
+ assert.equal(g.freshnessProbe.entry,expected?'observed':'no_date');
+ }
+ const g={};await ctx.attachNewsIndexFreshnessSignalsLight_(g,[],{entryUrl,page:{evaluate:async()=>{throw Error()}}});
+ assert.equal(g.freshnessProbe.entry,'failed');
+ console.log('更新日と取得失敗の区別を確認');
+})().catch(e=>{console.error(e);process.exitCode=1});
