@@ -395,6 +395,7 @@ function attachSitemapDiscoveryToGeoSignals_(geoSignalsV1, sitemapDiscovery) {
   const patch = {
     hasSitemapXml: exists,
     sitemapChecked: checked,
+    ...(sitemapDiscovery.repeatFailures ? {repeatFailures:sitemapDiscovery.repeatFailures} : {}),
     sitemapExists: exists,
     sitemapXmlUrl: sitemapDiscovery.url || null,
     sitemapDiscoveryMethod: sitemapDiscovery.discoveryMethod || 'not_checked',
@@ -17718,6 +17719,7 @@ function buildAiPolicyTrustSignalV1_(origin, observations = {}) {
     };
   };
   const robots = classify('robots', base ? `${base}/robots.txt` : null, observations.robots);
+  if (observations.robots?.directFailure === true) robots.directFailure = true;
   const llmsTxt = classify('llmsTxt', base ? `${base}/llms.txt` : null, observations.llmsTxt);
   const llmsFullTxt = classify('llmsFullTxt', base ? `${base}/llms-full.txt` : null, observations.llmsFullTxt);
   const all = [robots, llmsTxt, llmsFullTxt];
@@ -17777,7 +17779,7 @@ async function collectAiPolicyTrustSignalV1_(pageUrl, timeoutMs = 1500, executio
       const contentType = response && response.headers && response.headers.get ? String(response.headers.get('content-type') || '') : '';
       const raw = response && response.ok ? String(await response.text() || '') : '';
       const directComplete = !executionAuth && response.url === url && response.redirected === false && raw.length <= 120000;
-      return { ok: !!(response && response.ok), status, text:raw.slice(0,120000), contentType, directComplete, redirected:response.redirected === true };
+      return { ok: !!(response && response.ok), status, directFailure:!executionAuth && response.url === url && response.redirected === false && [401,403,500,502,503].includes(status), text:raw.slice(0,120000), contentType, directComplete, redirected:response.redirected === true };
     } catch (e) {
       return { ok: false, status: null, text: '', contentType: '', errorMessage: String(e && (e.message || e) || '').slice(0, 180) };
     } finally {
@@ -17940,6 +17942,7 @@ async function collectHtmlSitemapCoverageSignalV1_(pageUrl, page, timeoutMs = 45
     observations.push(...await Promise.all(urls.filter(url => url !== first).map(url => fetchOne(url))));
   }
   // 成功・拒否時は追加送信せず、一時障害の候補1件だけを残り時間内で再確認。
+  let repeatedFailure = null;
   const remaining = deadline - Date.now();
   if (!executionAuth && remaining >= 500 && observations.some(o => [500,502,503,504].includes(o.status)) &&
       !observations.some(o => o.retryAfter || [401,403,429].includes(o.status)) &&
@@ -17947,11 +17950,16 @@ async function collectHtmlSitemapCoverageSignalV1_(pageUrl, page, timeoutMs = 45
     const i = observations.findIndex(o => o.finalUrl === o.url && o.redirected === false && [500,502,503,504].includes(o.status));
     if (i >= 0) {
       const next = await fetchOne(observations[i].url, Math.min(remaining,1500));
+      if (linkedUrls.includes(next.url) && next.finalUrl === next.url && next.redirected === false &&
+          [500,502,503].includes(next.status) && next.status === observations[i].status) {
+        repeatedFailure = {url:next.url,first:observations[i].status,second:next.status,source:'page_link'};
+      }
       if (next.finalUrl === next.url && next.redirected === false && ([404,410].includes(next.status) ||
           buildHtmlSitemapCoverageSignalV1_(origin,[next]).hasHtmlSitemap)) observations[i] = next;
     }
   }
   const result = buildHtmlSitemapCoverageSignalV1_(origin, observations, { pageLinkCandidateCount:linkedUrls.length });
+  if (result.result === 'limited' && repeatedFailure) result.repeatFailure = repeatedFailure;
   // 同一実行のトップナビと検証済みサイトマップで一致する会社概要だけを退避する。
   const found = observations.find(item => item.url === result.matchedUrl && item.finalUrl === item.url);
   if (profileContext && found && profiles.length && new Set(profiles.map(p => p.href)).size === 1) {
@@ -23319,6 +23327,7 @@ async function collectLightPostCoverageSupplementals_(page, finalUrl, options = 
   if (lightBudget) lightBudget.activeStage = 'post_coverage_supplemental';
 
   let recoveredPolicy = null;
+  const repeatFailures = {};
   const sitemapProgress = {};
   const sitemapTask = await runLightSupplementalBudgetTask_(
     lightBudget,
@@ -23386,10 +23395,17 @@ async function collectLightPostCoverageSupplementals_(page, finalUrl, options = 
           const started = Date.now();
           const first = (missing && missing.get(url)) || await fetchXml(url, ms);
           const remaining = ms - (Date.now() - started);
+          if (samePolicy && !options.executionAuth && url === priorRobots.sourceUrl && priorRobots.directFailure &&
+              first?.finalUrl === url && [401,403,500,502,503].includes(first.status) && first.status === priorRobots.httpStatus) {
+            repeatFailures.robots = {url,first:priorRobots.httpStatus,second:first.status,source:'robots'};
+          }
           if (retried || options.executionAuth || remaining < 500 || url === origin+'/robots.txt' ||
               !first?.retryable || ![500,502,503,504].includes(first.status)) return first;
           retried = true;
           const next = await fetchXml(url, Math.min(remaining,1500));
+          if (next?.finalUrl === url && next.status === first.status && [500,502,503].includes(next.status)) {
+            repeatFailures.xml = {url,first:first.status,second:next.status,source:'robots_declaration'};
+          }
           return next?.finalUrl === url && ([404,410].includes(next.status) || (next.ok && next.status === 200 &&
             (next.sitemapRootObserved || looksLikeSitemapXml_(next.text || '', '')))) ? next : first;
         },
@@ -23423,6 +23439,10 @@ async function collectLightPostCoverageSupplementals_(page, finalUrl, options = 
         minimumMs: LIGHT_POST_COVERAGE_MIN_BUDGET_MS
       }
     );
+  }
+  if (sitemapTask.state === 'completed' && !options.executionAuth) {
+    if (sitemapDiscovery.exists !== null || !sitemapDiscovery.robotsSitemapUrls?.includes(repeatFailures.xml?.url)) delete repeatFailures.xml;
+    if (Object.keys(repeatFailures).length) sitemapDiscovery.repeatFailures = repeatFailures;
   }
   if (sitemapTask.state === 'completed' && recoveredPolicy && sitemapDiscovery.robotsHttpStatus === 200) {
     Object.assign(options.aiPolicy, recoveredPolicy);

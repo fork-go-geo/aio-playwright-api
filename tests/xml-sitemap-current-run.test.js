@@ -106,6 +106,13 @@ const policy=()=>Object.assign(hooks.buildAiPolicyTrustSignalV1_(origin,{robots:
  // 公開ページの標準候補。全件404だけを不在とし、403は未確認のままにする。
  const plain=policy();plain.robots.sitemapUrls=[];
  context.LIGHT_SITEMAP_DISCOVERY_MAX_MS=hooks.LIGHT_SITEMAP_DISCOVERY_MAX_MS;
+ context.fetchDiscoverSubpageText=async url=>({...response(url===origin+'/catalog.xml'?503:404),retryable:true,finalUrl:url});
+ const repeat=(await context.collectLightPostCoverageSupplementals_({},entry,{lightBudget:hooks.createLightRequestBudget_(Date.now()),aiPolicy:policy(),sourceRunId:run})).sitemapDiscovery;
+ assert.equal(repeat.repeatFailures?.xml?.second,503);
+ const failedPolicy=Object.assign(hooks.buildAiPolicyTrustSignalV1_(origin,{robots:{...response(503),directFailure:true},llmsTxt:response(404),llmsFullTxt:response(404)}),{sourceRunId:run,sourceEntryUrl:entry});
+ context.safePageRequestGetV1_=async(page,url)=>({url:()=>url,status:()=>url.endsWith('/robots.txt')?503:404,ok:()=>false,headers:()=>({})});
+ const denied=await context.collectLightPostCoverageSupplementals_({request:{get(){}}},entry,{lightBudget:hooks.createLightRequestBudget_(Date.now()),aiPolicy:failedPolicy,sourceRunId:run});
+ assert.equal(denied.sitemapDiscovery.repeatFailures?.robots?.second,503);
  for(const [initial,retry,count,expected] of [[503,200,2,true],[503,404,2,false],[503,503,2,null],[403,200,1,null],[429,200,1,null],[502,'wait',1,null]]){
   let calls=0;
   context.safePageRequestGetV1_=async(page,url)=>{
@@ -113,7 +120,7 @@ const policy=()=>Object.assign(hooks.buildAiPolicyTrustSignalV1_(origin,{robots:
    return {url:()=>url,status:()=>status,ok:()=>status===200,headers:()=>retry==='wait'?{'retry-after':'60'}:{},text:async()=>'<urlset></urlset>'};
   };
   const trial=await context.collectLightPostCoverageSupplementals_({request:{get(){}}},entry,{lightBudget:hooks.createLightRequestBudget_(Date.now()),aiPolicy:plain,sourceRunId:run});
-  assert.equal(calls,count);assert.equal(trial.sitemapDiscovery.exists,expected);
+  assert.equal(trial.sitemapDiscovery.repeatFailures?.xml,undefined);assert.equal(calls,count);assert.equal(trial.sitemapDiscovery.exists,expected);
  }
  context.LIGHT_SITEMAP_DISCOVERY_MAX_MS=200;
  for(const status of [404,403]){
