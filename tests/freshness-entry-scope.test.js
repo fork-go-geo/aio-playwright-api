@@ -25,6 +25,14 @@ for(const [a,b] of [['const SITEMAP_DISCOVERY_PATHS =','function attachSitemapDi
  assert.equal(r&&r.latestDate,expected);
  assert.equal(g.freshnessProbe.entry,expected?'observed':'no_date');
  }
+ for(const [state,primary,busy,prefix,expected] of [
+ ['interactive',true,false,'',true],['interactive',false,false,'',false],['loading',true,false,'',false],
+ ['complete',true,true,'',false],['interactive',true,false,'Access denied',false],['complete',true,false,'',true]]){
+ const g={renderedDomObservationV1:{navigationCompleted:true,domContentObserved:true,primaryContentObserved:primary}};
+ const page={evaluate:async(fn,entry)=>{ctx.location={href:entry};ctx.document={readyState:state,body:{innerText:prefix+'本文'.repeat(90)},querySelector:()=>busy,querySelectorAll:()=>[]};return fn(entry)}};
+ await ctx.attachNewsIndexFreshnessSignalsLight_(g,[],{entryUrl,page});
+ assert.equal(g.freshnessProbe.visibleTextChecked,expected);
+ }
  const g={};await ctx.attachNewsIndexFreshnessSignalsLight_(g,[],{entryUrl,page:{evaluate:async()=>{throw Error()}}});
  assert.equal(g.freshnessProbe.entry,'failed');
  console.log('更新日と取得失敗の区別を確認');

@@ -17587,7 +17587,8 @@ async function attachNewsIndexFreshnessSignalsLight_(geoSignalsV1, candidates, o
           if (location.href.split('#')[0]!==entry.split('#')[0] || !document.body) return null;
           const dates=[];
           const text=document.body.innerText || '';
-          const complete=document.readyState==='complete' && !document.querySelector('main[aria-busy=true],body[aria-busy=true],meta[http-equiv=refresh]') && text.trim().length>=100 && text.length<=200000 &&
+          const state=document.readyState;
+          const readable=(state==='complete'||state==='interactive') && !document.querySelector('main[aria-busy=true],body[aria-busy=true],meta[http-equiv=refresh i]') && text.trim().length>=100 && text.length<=200000 &&
             !/Access denied|Just a moment|しばらくお待ちください|現在メンテナンス中/i.test(text.slice(0,300));
           for (const m of text.slice(0,200000).matchAll(/(?:最終更新日|更新日|公開日|更新日時|最終更新|Last updated)\s*[:：]?\s*(20\d\d[年.\/-]\d{1,2}[月.\/-]\d{1,2}日?)(?!\d)/gi)) dates.push(m[1]);
           let href='';
@@ -17611,11 +17612,16 @@ async function attachNewsIndexFreshnessSignalsLight_(geoSignalsV1, candidates, o
               if (m) dates.push(m[1]);
             }
           }
-          return {dates:dates.slice(0,20),href,complete};
+          return {dates:dates.slice(0,20),href,state,readable};
         },opts.entryUrl);
         audit.entry=result?'no_date':'unavailable';
         if (result) {
-          audit.visibleTextChecked=result.complete===true;
+          const rendered=geoSignalsV1.renderedDomObservationV1 || {};
+          const observed=rendered.navigationCompleted===true && rendered.domContentObserved===true && rendered.primaryContentObserved===true;
+          audit.readyState=result.state;
+          audit.readable=result.readable;
+          audit.primaryObserved=observed;
+          audit.visibleTextChecked=result.readable===true && (result.state==='complete' || (result.state==='interactive' && observed));
           indexUrl=result.href;
           const dates=result.dates.map(normalizeFreshnessDateYmd_).filter(day=>day && Date.parse(day)<=Date.now() && new Date(day).toISOString().slice(0,10)===day);
           if (dates.length) {
