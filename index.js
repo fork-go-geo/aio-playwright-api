@@ -5488,7 +5488,7 @@ async function collectArticleSignalsFromPageLight_(page, baseUrl) {
         const excluded = /(?:\bnav\b|footer|breadcrumb|related|ranking|pagination|category|tag)/i.test(context);
         const articleRoot = el.closest('article, main, [class*="article" i], [class*="post" i], [class*="entry" i], [class*="detail" i], [class*="content" i]');
         const header = el.closest('header, [class*="header" i], [class*="head" i]') || (articleRoot && articleRoot.querySelector('header, [class*="header" i], [class*="head" i]'));
-        const headerNearH1 = !!(header && header.querySelector('h1'));
+        const headerNearH1 = !!(header && header.querySelector('h1')) || !!el.previousElementSibling?.matches('h1');
         const attrs = `${el.className || ''} ${el.id || ''} ${el.getAttribute('itemprop') || ''} ${el.getAttribute('data-date') || ''} ${el.getAttribute('data-published') || ''} ${el.getAttribute('data-modified') || ''}`.toLowerCase();
         const nearby = compact(`${el.previousElementSibling && el.previousElementSibling.textContent || ''} ${el.parentElement && el.parentElement.textContent || ''}`);
         visibleDateCandidates.push({
@@ -5543,7 +5543,7 @@ function extractArticleVisibleDateCandidatesFromCheerio_($) {
       kind: String(el.tagName || '').toLowerCase() === 'time' ? 'time' : 'visible',
       value: $el.attr('datetime') || $el.attr('data-date') || $el.attr('data-published') || $el.attr('data-modified') || $el.text(),
       articleContext: $root.length > 0,
-      headerNearH1: $header.find('h1').length > 0,
+      headerNearH1: $header.find('h1').length > 0 || $el.prev().is('h1'),
       excluded,
       dateSignal: /(?:date|time|publish|update|posted|公開|更新|投稿日|最終更新)/i.test(attrs),
       labelled: /(?:公開|更新|投稿|投稿日|最終更新|published|modified|updated|posted)/i.test(nearby),
@@ -6208,7 +6208,7 @@ async function requestValidatedSubpageHtmlV1_(target, opts = {}) {
           try { response.resume(); } catch (_) {}
           return finish(reject, error);
         }
-        // 接続先照合後、公開AI方針の直接応答で使わないエラー本文だけを省く。
+        // 接続先照合後、公開AI方針の直接応答とHTMLサイトマップで使わないエラー本文だけを省く。
         // 200の本文や転送先の取得、認証付き取得は従来どおり最後まで検証する。
         if (opts.policyStatusOnly && response.statusCode >= 400 && response.statusCode < 600) {
           finish(resolve, {status:response.statusCode, ok:false, headers:response.headers || {}, text:''});
@@ -6277,7 +6277,7 @@ async function fetchValidatedTextResponseV1_(value, opts = {}) {
       signal: opts.signal,
       dnsLookup: opts.dnsLookup,
       maxBytes,
-      policyStatusOnly: opts.policyStatusOnly === true && hop === 0,
+      policyStatusOnly: (opts.policyStatusOnly === true && hop === 0) || opts.htmlSitemapStatusOnly === true,
       sitemapProbe: opts.sitemapProbe === true && hop === 0,
       headers: Object.assign({}, opts.headers || {}, typeof opts.headersForUrl === 'function' ? opts.headersForUrl(checked.url) : {})
     });
@@ -8832,8 +8832,18 @@ async function discoverSubpageCandidatesLightData_(topUrl, origin, limit, opts =
     2
   );
   emitRoleRepresentativeCandidatesAudit_(origin, roleRepresentativeCandidates);
+  const windowCandidates = allCandidates.slice(0, normalizedLimit);
+  // 一覧のリンクが件数上限で落ちる前に、同一サイトの商品詳細を一枠確保する。
+  if (opts.siteMode === 'ec' && windowCandidates.length) {
+    const detail = allCandidates.find(c => c.sources?.includes('ecGeneralLink') &&
+      new URL(c.url).origin === new URL(topUrl).origin && c.url !== topUrl &&
+      /\/(?:products?|items?|goods)\//i.test(new URL(c.url).pathname) &&
+      !/\.[a-z0-9]{2,5}$/i.test(new URL(c.url).pathname.replace(/\.html?$/i,'')) &&
+      isEcProductDetailCandidate_(c));
+    if (detail && !windowCandidates.some(c => isEcProductDetailCandidate_(c))) windowCandidates[windowCandidates.length-1] = detail;
+  }
   return {
-    candidates: allCandidates.slice(0, normalizedLimit),
+    candidates: windowCandidates,
     privacyCandidate: allCandidates.find(c => privacyHeadingV1.test(c.label) &&
       policyContactUrlV1_({href:c.url,text:c.label}, topUrl)),
     roleRepresentativeCandidates,
@@ -12746,14 +12756,15 @@ function isCorroboratedCorporateSameOriginCompanyProfileRelationV1_(candidate, o
     isCompanyProfileRouteV1_(candidatePath) &&
     !!normalizeSubpageJsonLdText(identity.address || '');
   if (!corporate) {
-    // Root-site identity only: never extend the corporate shortcut to an
-    // individual service/store path, stale run, or one overlapping landmark.
+    // 媒体の下層だけは同一実行の独立したナビ・フッターと会社名、住所、電話をすべて要求する。
     const run = String(opts.sourceRunId || '');
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(run) ||
         candidate.sourceRunId !== run || !normalizeSubpageJsonLdText(identity.address)) return false;
     try {
       const entry = new URL(opts.entryKey), discoveredEntry = new URL(candidate.entryKey);
-      if (entry.protocol !== 'https:' || entry.origin !== sourceOrigin || entry.pathname !== '/' || entry.search || entry.hash ||
+      if (entry.protocol !== 'https:' || entry.origin !== sourceOrigin || (entry.pathname !== '/' &&
+          !(opts.siteMode === 'media' && identity.telephone && identity.sourceUrl === candidateUrl &&
+            isCompanyProfileRouteV1_(candidatePath) && navWitness && footerWitness)) || entry.search || entry.hash ||
           entry.username || entry.password || discoveredEntry.href !== entry.href) return false;
       const scoped = witnesses.filter(w => isCompanyWitness(w) && w.sourceEntryUrl === entry.href);
       if (!navWitness) {
@@ -14945,6 +14956,23 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
       // 同一診断で取得した販売事業者所在地は、電話未確認でも所在地単独の根拠。
       // 運営主体の認定、電話、既存の住所や矛盾する観測には触れない。
       const seller = operatorIdentityInfo, trust = geoSignalsV1.trustSignals;
+      // 会社概要と販売業者の一致を確認し、所在地だけを補完する。
+      const notice = trust.legalOperatorInfo;
+      const compact = v => String(v || '').normalize('NFKC').replace(/\s/g,'');
+      if (siteMode === 'ec' && !opts.executionAuth && opts.sourceRunId && opts.entryKey === normalized.topUrl &&
+          !trust.address && trust.hasAddress !== true && seller.sourceType === 'company_profile' &&
+          seller.observationComplete && seller.observed && !seller.conflict && seller.companyName && seller.address &&
+          seller.sourceUrl === selectedOperatorIdentityCandidate?.url && operatorIdentityProbe.landingProbeResult === 'fetched' &&
+          notice?.observed && !notice.conflict && notice.hasAddress && notice.hasOperatorName &&
+          notice.evidenceLabels?.includes('販売業者') && compact(notice.operatorName) === compact(seller.companyName) &&
+          compact(notice.address).replace(/[-ー−]?\d+階$/,'') === compact(seller.address) &&
+          [seller.sourceUrl, notice.sourceUrl].every(u => {try { const parsed=new URL(u); return parsed.protocol==='https:' &&
+            parsed.origin===normalized.origin && !parsed.username && !parsed.password; } catch (_) {return false;} }) &&
+          !operatorIdentityObservations.some(page => operatorIdentityFieldsConflict_(page?.operatorIdentityInfo, seller))) {
+        trust.address = seller.address;
+        trust.hasAddress = trust.addressObserved = true;
+        trust.addressSource = 'bounded_profile_legal_match';
+      }
       if (seller.sourceType === 'legal' && seller.hasOperatorInfo === false && seller.observed === true &&
           seller.observationComplete === true && seller.conflict !== true && seller.companyName && seller.address &&
           seller.hasCompanyName && seller.hasAddress && seller.evidenceLabels?.includes('販売事業者所在地') &&
@@ -18103,7 +18131,7 @@ async function collectHtmlSitemapCoverageSignalV1_(pageUrl, page, timeoutMs = 45
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), limit) : null;
     try {
-      const response = await fetchPublicSiteTextV1_(url, { method:'GET', signal:controller ? controller.signal : undefined, maxBytes:500000, headers:{ Accept:'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5', 'User-Agent':'geo-unified-observer-html-sitemap/1.0' } }, executionAuth);
+      const response = await fetchPublicSiteTextV1_(url, { method:'GET', signal:controller ? controller.signal : undefined, maxBytes:500000, htmlSitemapStatusOnly:!executionAuth, headers:{ Accept:'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5', 'User-Agent':'geo-unified-observer-html-sitemap/1.0' } }, executionAuth);
       const status = response && typeof response.status === 'number' ? response.status : null;
       const contentType = response && response.headers && response.headers.get ? String(response.headers.get('content-type') || '') : '';
       const text = response && response.ok ? String(await response.text() || '').slice(0, 500000) : '';
@@ -18447,6 +18475,7 @@ function selectCoverageObservationV2Candidates_(origin, links, kind, maxCount) {
     const text = `${item.text || ''} ${item.aria || ''} ${item.title || ''} ${item.href || ''}`;
     if (!include.test(text) || exclude.test(text)) continue;
     const candidate = new URL(url);
+    if (/\.(?:jpe?g|png|webp|gif|svg|avif|ico|mp4|webm|css|js|woff2?)$/i.test(candidate.pathname)) continue;
     if (target === 'breadcrumb') {
       const depth = candidate.pathname.split('/').filter(Boolean).length;
       const rootDepth = base.pathname.split('/').filter(Boolean).length;
