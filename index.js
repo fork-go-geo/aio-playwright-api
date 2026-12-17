@@ -4930,6 +4930,47 @@ function selectOperatorCompanyProfileHubLink_(operatorPage, candidate, firstIden
   return first;
 }
 
+// 会社概要から同一サイトの本社案内をたどる。支社一覧全体の住所は使わない。
+function headquartersEvidenceV1_($, sourceUrl) {
+  const links=new Set(), profiles=new Set();
+  const source=new URL(sourceUrl);
+  if (source.protocol!=='https:') return null;
+  $('a[href]').each((_,el)=>{
+    const label=$(el).text().replace(/\s+/g,'');
+    const targets=/^本社(?:[・／と](?:支社|支店|事業所))?(?:アクセス|所在地|案内|地図)$/.test(label)?links:
+      /^(?:会社概要|企業概要)$/.test(label)?profiles:null;
+    if (!targets) return;
+    try {
+      const url=new URL($(el).attr('href'),source);
+      if (url.origin!==source.origin || url.username || url.password || url.search) return;
+      url.hash='';
+      if (url.href!==source.href) targets.add(url.href);
+    } catch (_) {}
+  });
+  const result={link:links.size===1?[...links][0]:null};
+  const headings=$('h2,h3,h4,dt').filter((_,el)=>/^本社(?:所在地)?$/.test($(el).text().trim()));
+  if (profiles.size!==1 || headings.length!==1 || !/^本社/.test($('h1').first().text().trim())) return result;
+  const block=headings.first().nextUntil('h1,h2,h3,h4,dt').clone();
+  block.find('script,style,iframe,nav,[hidden],h1,h2,h3,h4').remove();
+  const text=normalizeSubpageJsonLdText(block.map((_,el)=>$(el).text()).get().join(' ')).normalize('NFKC');
+  if (/支社|支店|営業所|子会社|グループ会社/.test(text) || (text.match(/〒/g)||[]).length>1) return result;
+  const address=text.split(/(?:TEL|電話|FAX|交通|アクセス|Google\s*Map)/i)[0].trim();
+  if (!/^(?:〒\s*\d{3}-?\d{4}\s*)?(?:東京都|北海道|大阪府|京都府|.{2,3}県).{1,20}[市区町村].{0,45}\d/.test(address) ||
+      address.length>100 || (address.match(/(?:東京都|北海道|大阪府|京都府|[一-龥]{2,3}県)/g)||[]).length!==1) return result;
+  return {...result,profile:[...profiles][0],address};
+}
+
+function bindHeadquartersV1_(profile,office,entry) {
+  const info=profile?.operatorIdentityInfo, h=office?.headquartersEvidence;
+  if (!info?.hasCompanyName || !info.companyName || info.conflict || info.hasAddress || !h?.address ||
+      !profile.ok || !office.ok || profile.url!==profile.finalUrl || office.url!==office.finalUrl ||
+      profile.headquartersEvidence?.link!==office.url || h.profile!==profile.url ||
+      new URL(profile.url).origin!==entry.origin || new URL(office.url).origin!==entry.origin ||
+      office.operatorIdentityInfo?.conflict || operatorIdentityFieldsConflict_(info,office.operatorIdentityInfo)) return null;
+  return {...info,address:h.address,hasAddress:true,hasOperatorInfo:true,addressSourceUrl:office.url,
+    evidenceLabels:[...(info.evidenceLabels||[]),'本社所在地']};
+}
+
 function selectOperatorCompanyProfileFollowupV1_(operatorPage, candidate, firstIdentity) {
   const hub = selectOperatorCompanyProfileHubLink_(operatorPage, candidate, firstIdentity);
   if (hub) return { role: 'hub', link: hub };
@@ -4951,6 +4992,10 @@ function classifyOperatorIdentityFieldConflictsV1_(rootInfo, detailInfo) {
   const differs = field => {
     const rootValue = normalize(rootInfo && (rootInfo[field] || (field === 'companyName' && rootInfo.operatorName)), field);
     const detailValue = normalize(detailInfo && (detailInfo[field] || (field === 'companyName' && detailInfo.operatorName)), field);
+    // 和文法人格と社名の境界の空白だけを吸収する。前株・後株や別法人は区別する。
+    const compact=name=>name.replace(/^(株式会社|有限会社|合同会社)\s+(?=[一-龥ぁ-んァ-ヶ])/,'$1')
+      .replace(/([一-龥ぁ-んァ-ヶ])\s+(株式会社|有限会社|合同会社)$/,'$1$2');
+    if (field==='companyName' && compact(rootValue)===compact(detailValue)) return false;
     return !!rootValue && !!detailValue && rootValue !== detailValue;
   };
   const disclosureFields = ['address', 'telephone'].filter(differs);
@@ -5908,6 +5953,8 @@ function parseSubpageJsonLdLightHtml(url, finalUrl, status, html, siteMode, opts
     operatorIdentityInfo,
     policyContactV1: status === 200 ? extractPolicyContactV1_($, finalUrl || url) : null,
     ...(operatorPolicyObservationV1 ? { operatorPolicyObservationV1 } : {}),
+    ...(opts.collectOperatorSecondPageCompanyProfileLink===true && status===200 && finalUrl===url && /^https:\/\//.test(url)
+      ? {headquartersEvidence:headquartersEvidenceV1_($,finalUrl)} : {}),
     externalCompanyProfileDetailLinks: companyProfileDetailLinks,
     companyProfileDetailLinks,
     companyProfileHubLinks,
@@ -14434,6 +14481,20 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
       let rawOperatorIdentity = operatorPage && (operatorProbeSourceType === 'legal'
         ? operatorPage.legalOperatorInfo
         : operatorPage.operatorIdentityInfo);
+      const officeUrl=operatorPage?.headquartersEvidence?.link;
+      if (operatorProbeSourceType==='company_profile' && officeUrl && rawOperatorIdentity?.hasCompanyName &&
+          !rawOperatorIdentity.hasAddress && !rawOperatorIdentity.conflict && !opts.executionAuth &&
+          operatorPage.url===operatorPage.finalUrl && new URL(operatorPage.url).origin===normalized.origin &&
+          operatorIdentityProbe.totalOperatorProbeCount===1 && !operatorIdentityProbe.fallbackProbeAttempted) {
+        const result=await fetchSubpageHtmlLightUrls_([officeUrl],{...operatorOptions,allowExplicitExternalCompanyRedirect:false,
+          allowExplicitOperatorHttpsDowngradeRecovery:false,collectOperatorSecondPageCompanyProfileLink:true});
+        const office=result?.pages?.[0];
+        const bound=bindHeadquartersV1_(operatorPage,office,normalized);
+        operatorIdentityProbe.totalOperatorProbeCount++;
+        operatorIdentityProbe.headquartersUrl=officeUrl;
+        operatorIdentityProbe.headquartersResult=bound?'confirmed':office?.ok?'unconfirmed':'failed';
+        if (bound) rawOperatorIdentity=bound;
+      }
       operatorIdentityProbe.firstProbeFormalRecord = rawOperatorIdentity && rawOperatorIdentity.hasOperatorInfo === true;
       if (rawOperatorIdentity) {
       const normalizedOperatorIdentity = normalizeOperatorIdentityInfo_(rawOperatorIdentity, operatorProbeSourceType, {
@@ -14661,7 +14722,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
           } : operatorIdentityInfo;
           return { identity: identity || { observed: false, hasOperatorInfo: false, conflict: false }, normalized: null, outcome: 'incomplete' };
         };
-        const landingFollowup = operatorIdentityProbe.fallbackProbeAttempted === true
+        const landingFollowup = operatorIdentityProbe.headquartersResult || operatorIdentityProbe.fallbackProbeAttempted === true
           ? null
           : selectOperatorCompanyProfileFollowupV1_(operatorPage, operatorCandidate, incompleteIdentity);
         const hubLink = landingFollowup && landingFollowup.role === 'hub' ? landingFollowup.link : null;
@@ -14757,10 +14818,19 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
     } else {
       operatorIdentityCandidateNoCandidateReason = 'existing_operator_identity_record';
     }
+    const officeProfile=operatorIdentityProbe.headquartersResult==='confirmed'?operatorIdentityInfo:null;
     ({ operatorIdentityInfo, legalOperatorInfo, operatorIdentityProbe } = applyObservedEntryOperatorDeclarationV1_(
       geoSignalsV1.entryOperatorDeclarationV1, opts, normalized,
       { operatorIdentityInfo, legalOperatorInfo, operatorIdentityProbe }
     ));
+    if (officeProfile?.hasAddress && !officeProfile.conflict && operatorIdentityInfo?.hasOperatorInfo &&
+        !operatorIdentityInfo.conflict && !operatorIdentityFieldsConflict_(officeProfile,operatorIdentityInfo) &&
+        (!operatorIdentityInfo.address || operatorIdentityInfo.address===officeProfile.address)) {
+      operatorIdentityInfo.address=officeProfile.address;
+      operatorIdentityInfo.hasAddress=true;
+      operatorIdentityInfo.addressSourceUrl=operatorIdentityProbe.headquartersUrl;
+    }
+
     // Keep a completed, non-positive profile observation tied to the exact
     // entry/run and the directly linked corporate origin. Never promote it.
     if (selectedOperatorIdentityCandidate && selectedOperatorIdentityCandidate.unconfirmedFooterProfileCandidate === true &&
@@ -32186,6 +32256,7 @@ module.exports.__lightBudgetTestHooks = {
   selectExternalOperatorRootCompanyProfileDetailLink_,
   selectOperatorSecondPageCompanyProfileDetailLink_,
   selectOperatorCompanyProfileHubLink_,
+  bindHeadquartersV1_,
   selectOperatorCompanyProfileFollowupV1_,
   classifyOperatorIdentityFieldConflictsV1_,
   operatorIdentityFieldsConflict_,
