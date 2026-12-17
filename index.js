@@ -282,6 +282,15 @@ function looksLikeSitemapXml_(text, contentType) {
   return /<\s*(urlset|sitemapindex)\b/i.test(head);
 }
 
+// 当該URLの完結したurl要素のみを採用する。索引自体の日付は使用しない。
+function sitemapEntryDateV1_($, href) {
+  const rows=$('urlset > url').filter((_,el)=>$(el).children('loc').length===1 && $(el).children('loc').text().trim()===href);
+  const dates=rows.children('lastmod'), raw=dates.text().trim(), day=raw.slice(0,10);
+  if (rows.length!==1 || dates.length!==1 || !/^20\d\d-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d))?$/.test(raw) ||
+      !Number.isFinite(Date.parse(day)) || !(Date.parse(raw)<=Date.now()) || new Date(day).toISOString().slice(0,10)!==day) return null;
+  return day;
+}
+
 async function discoverSitemapFromOrigin_(origin, fetchText, options = {}) {
   const normalizedOrigin = String(origin || '').replace(/\/+$/, '');
   const result = Object.assign(options.progress || {}, {
@@ -357,20 +366,40 @@ async function discoverSitemapFromOrigin_(origin, fetchText, options = {}) {
       result.url = targetUrl;
       result.httpStatus = status;
       result.discoveryMethod = candidate.method;
-      if (!rootOnly && options.entryUrl && status===200 && res.finalUrl===targetUrl) {
+      if (options.entryUrl && status===200 && res.finalUrl===targetUrl) {
+        result.dateScope='limited';
         try {
           const entry=new URL(options.entryUrl);
           entry.hash='';
-          if (entry.origin===normalizedOrigin && new URL(targetUrl).origin===entry.origin &&
-              res.text.length<=2097152 && /<\/urlset>\s*$/i.test(res.text)) {
-            const $=cheerio.load(res.text,{xmlMode:true});
-            const rows=$('urlset > url').filter((_,el)=>$(el).children('loc').length===1 && $(el).children('loc').text().trim()===entry.href);
-            const dates=rows.children('lastmod');
-            const raw=dates.text().trim(), day=raw.slice(0,10);
-            if (rows.length===1 && dates.length===1 && /^20\d\d-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d))?$/.test(raw) &&
-                Date.parse(raw)<=Date.now() && new Date(day).toISOString().slice(0,10)===day) result.entryLastmod=day;
+          if (entry.origin===normalizedOrigin && new URL(targetUrl).origin===entry.origin) {
+            if (res.entryHref===entry.href && res.entryDate) result.entryLastmod=res.entryDate;
+            const xml=rootOnly ? String(res.sitemapPrefix||'').slice(0,String(res.sitemapPrefix||'').lastIndexOf('</url>')+6)+'</urlset>' : res.text;
+            if (!result.entryLastmod && xml && xml.length<=2097152 && /<\/urlset>\s*$/i.test(xml) && (!rootOnly || res.sitemapPrefix?.includes('</url>'))) {
+              const day=sitemapEntryDateV1_(cheerio.load(xml,{xmlMode:true}),entry.href); if (day) result.entryLastmod=day;
+              if (!rootOnly) result.dateScope='urlset';
+            } else if (!result.entryLastmod && options.fetchChild && /<sitemapindex[\s>]/i.test(xml)) {
+              const $=cheerio.load(xml,{xmlMode:true});
+              const paths=entry.pathname.split('/').filter(v=>v.length>2);
+              const candidates=[...new Set($('sitemapindex > sitemap > loc').toArray().map(el=>$(el).text().trim()))].filter(link=>{
+                try {
+                  const u=new URL(link);
+                  return u.protocol==='https:' && u.origin===entry.origin && !u.username && !u.password && !u.hash && u.href!==targetUrl;
+                } catch (_) {return false;}
+              });
+              const rank=link=>paths.filter(v=>link.includes(v)).length;
+              for (const link of candidates.sort((x,y)=>rank(y)-rank(x)).slice(0,2)) {
+                const ms=Math.min(1200,deadlineAt-Date.now()-100);
+                if (!(ms>150)) break;
+                const child=await options.fetchChild(link,ms);
+                if ([401,403,429].includes(child?.status)) break;
+                if (!child?.ok || child.status!==200 || child.finalUrl!==link || !/<\/urlset>\s*$/.test(child.text)) continue;
+                const day=sitemapEntryDateV1_(cheerio.load(child.text,{xmlMode:true}),entry.href);
+                if (day) {result.entryLastmod=day;result.dateSource=link;break;}
+              }
+            }
+            if (result.entryLastmod) result.dateScope='observed';
           }
-        } catch (_) {} // XMLの存在確認は更新日抽出の成否から独立させる
+        } catch (_) {} // XMLの存在判定は日付取得に依存させない
       }
       return true;
     }
@@ -410,6 +439,8 @@ function attachSitemapDiscoveryToGeoSignals_(geoSignalsV1, sitemapDiscovery) {
   const patch = {
     hasSitemapXml: exists,
     sitemapChecked: checked,
+    sitemapDateScope: sitemapDiscovery.dateScope || null,
+    sitemapDateSource: sitemapDiscovery.entryLastmod ? sitemapDiscovery.dateSource || sitemapDiscovery.url : null,
     sitemapEntryLastmod: checked && exists===true && sitemapDiscovery.entryLastmod || null,
     ...(sitemapDiscovery.repeatFailures ? {repeatFailures:sitemapDiscovery.repeatFailures} : {}),
     sitemapExists: exists,
@@ -6199,6 +6230,7 @@ async function requestValidatedSubpageHtmlV1_(target, opts = {}) {
             if (opts.sitemapProbe && response.statusCode === 200) {
               const prefix = Buffer.concat([...chunks, part], Math.min(8192,size,maxBytes)).toString('utf8');
               error.sitemapRootObserved = hasSitemapPrefixEvidenceV1_(prefix,parsed.origin);
+              if (error.sitemapRootObserved) error.sitemapPrefix=prefix;
             }
             try { response.destroy(error); } catch (_) {}
             return finish(reject, error);
@@ -8317,14 +8349,14 @@ async function fetchDiscoverSubpageText(url, timeoutMs = 8000, executionAuth = n
     return { ok: true, status, text, contentType, finalUrl: response.url || url };
   } catch (e) {
     if (e?.code === 'HTML_BODY_TOO_LARGE' && e.sitemapRootObserved === true && !executionAuth)
-      return {ok:false,status:200,text:'',finalUrl:url,sitemapRootObserved:true,error:'sitemap_body_limit'};
+      return {ok:false,status:200,text:'',finalUrl:url,sitemapRootObserved:true,sitemapPrefix:e.sitemapPrefix,error:'sitemap_body_limit'};
     return { ok: false, status: null, text: '', finalUrl: url, error: String(e && (e.message || e) || '').slice(0, 160) };
   } finally {
     if (timer) clearTimeout(timer);
   }
 }
 
-function parseDiscoverSitemapXml(xml) {
+function parseDiscoverSitemapXml(xml,entryHref) {
   const $ = cheerio.load(String(xml || ''), { xmlMode: true });
   const sitemapLocs = [];
   const urlLocs = [];
@@ -8336,7 +8368,7 @@ function parseDiscoverSitemapXml(xml) {
     const loc = normalizeSubpageJsonLdText($(el).text());
     if (loc) urlLocs.push(loc);
   });
-  return { sitemapLocs, urlLocs };
+  return { sitemapLocs, urlLocs, ...(entryHref && /<\/urlset>\s*$/.test(xml) ? {entryDate:sitemapEntryDateV1_($,entryHref)} : {}) };
 }
 
 async function collectDiscoverSitemapCandidates(origin, candidateMap, sourceSummary, errors, opts = {}) {
@@ -8360,7 +8392,9 @@ async function collectDiscoverSitemapCandidates(origin, candidateMap, sourceSumm
       errors.push({ source: 'sitemap', message: `${sitemapUrl}: ${rootRes.status || rootRes.error || 'fetch_failed'}` });
       continue;
     }
-    const parsed = parseDiscoverSitemapXml(rootRes.text);
+    const parsed = parseDiscoverSitemapXml(rootRes.text,opts.entryHref);
+    const cached=opts.profileContext?.xmlMissing?.get(sitemapUrl);
+    if (cached && parsed.entryDate) Object.assign(cached,{entryHref:opts.entryHref,entryDate:parsed.entryDate});
     if (parsed.urlLocs.length) {
       parsed.urlLocs.forEach(loc => addDiscoverSubpageCandidate(candidateMap, loc, 'sitemap', origin, 'important path from sitemap', sourceSummary));
       return;
@@ -8742,7 +8776,7 @@ async function discoverSubpageCandidatesLightData_(topUrl, origin, limit, opts =
   const sourceSummary = { sitemap: 0, htmlSitemap: 0, nav: 0, footer: 0, article: 0, genericRoute: 0 };
   const errors = [];
   const candidateMap = new Map();
-  await collectDiscoverSitemapCandidates(origin, candidateMap, sourceSummary, errors, opts);
+  await collectDiscoverSitemapCandidates(origin, candidateMap, sourceSummary, errors, {...opts,entryHref:topUrl.split("#")[0]});
   const operatorIdentityDiscoverLinkAuditSink = {};
   const officialExternalOperatorProfileCandidates = await collectDiscoverFallbackCandidates(
     topUrl,
@@ -13787,7 +13821,7 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
       staticFallback: effectiveStaticCandidateSubpageObservation
     });
     await attachNewsIndexFreshnessSignalsLight_(geoSignalsV1, discovered.candidates, {
-      siteMode, entryUrl:normalized.topUrl, page:opts && opts.page,
+      siteMode, sourceRunId:opts.sourceRunId, entryUrl:normalized.topUrl, page:opts && opts.page,
       context: opts && opts.context
     });
     emitHeavySiteAudit('discover_end', {
@@ -17525,7 +17559,7 @@ async function fetchNewsIndexFreshnessSignalsPlaywrightLight_(url, opts = {}) {
     if (finalParsed && finalParsed.origin !== initialUrl.origin) return null;
     if (!response || !response.ok()) return null;
     const text=await page.evaluate(()=>document.body && document.body.innerText || '').catch(()=>'');
-    if (opts.audit && text.trim()) opts.audit.index='no_date_rendered';
+    if (opts.audit && text.trim().length>=100 && !/Access denied|Just a moment|現在メンテナンス中/i.test(text.slice(0,300))) opts.audit.index='no_date_rendered';
     const signals = buildNewsIndexFreshnessSignalsFromText_(text, finalUrl || url);
     if (signals) signals.extractionMethod = 'news_index_playwright_light';
     return signals;
@@ -17545,13 +17579,17 @@ async function attachNewsIndexFreshnessSignalsLight_(geoSignalsV1, candidates, o
     if (geoSignalsV1.freshnessOperationSignals && (geoSignalsV1.freshnessOperationSignals.hasNewsDateEvidence===true || geoSignalsV1.freshnessOperationSignals.hasFreshnessSignal===true || geoSignalsV1.freshnessOperationSignals.hasUpdatedDateEvidence===true)) {
       return geoSignalsV1.freshnessOperationSignals;
     }
-    const audit=geoSignalsV1.freshnessProbe={entry:'not_checked',index:'no_candidate'};
+    const audit=geoSignalsV1.freshnessProbe={entry:'not_checked',index:'no_candidate',sourceRunId:opts.sourceRunId,entryUrl:opts.entryUrl};
     let signals=null, indexUrl='';
     if (opts.page && opts.entryUrl && typeof opts.page.evaluate==='function') {
       try {
         const result=await opts.page.evaluate(entry=>{
           if (location.href.split('#')[0]!==entry.split('#')[0] || !document.body) return null;
           const dates=[];
+          const text=document.body.innerText || '';
+          const complete=document.readyState==='complete' && !document.querySelector('main[aria-busy=true],body[aria-busy=true],meta[http-equiv=refresh]') && text.trim().length>=100 && text.length<=200000 &&
+            !/Access denied|Just a moment|しばらくお待ちください|現在メンテナンス中/i.test(text.slice(0,300));
+          for (const m of text.slice(0,200000).matchAll(/(?:最終更新日|更新日|公開日|更新日時|最終更新|Last updated)\s*[:：]?\s*(20\d\d[年.\/-]\d{1,2}[月.\/-]\d{1,2}日?)(?!\d)/gi)) dates.push(m[1]);
           let href='';
           for (const node of Array.from(document.querySelectorAll('h1,h2,h3,h4,[role=heading],a[href],time[itemprop=dateModified]')).slice(0,600)) {
             if (!node.getClientRects().length || getComputedStyle(node).visibility==='hidden') continue;
@@ -17573,10 +17611,11 @@ async function attachNewsIndexFreshnessSignalsLight_(geoSignalsV1, candidates, o
               if (m) dates.push(m[1]);
             }
           }
-          return {dates:dates.slice(0,20),href};
+          return {dates:dates.slice(0,20),href,complete};
         },opts.entryUrl);
         audit.entry=result?'no_date':'unavailable';
         if (result) {
+          audit.visibleTextChecked=result.complete===true;
           indexUrl=result.href;
           const dates=result.dates.map(normalizeFreshnessDateYmd_).filter(day=>day && Date.parse(day)<=Date.now() && new Date(day).toISOString().slice(0,10)===day);
           if (dates.length) {
@@ -23556,7 +23595,7 @@ async function collectLightPostCoverageSupplementals_(page, finalUrl, options = 
           return next?.finalUrl === url && ([404,410].includes(next.status) || (next.ok && next.status === 200 &&
             (next.sitemapRootObserved || looksLikeSitemapXml_(next.text || '', '')))) ? next : first;
         },
-        { entryUrl:finalUrl, timeoutMs, deadlineAt:Date.now() + Math.max(1, timeoutMs - 50), progress:sitemapProgress, parallelDeclared:true, sameOriginOnly:true,
+        { entryUrl:finalUrl, fetchChild:!options.executionAuth && typeof fetchDiscoverSubpageText==='function'?fetchDiscoverSubpageText:null, timeoutMs, deadlineAt:Date.now() + Math.max(1, timeoutMs - 50), progress:sitemapProgress, parallelDeclared:true, sameOriginOnly:true,
           robots:reuseRobots ? { ok:priorRobots.httpStatus === 200, status:priorRobots.httpStatus, sitemapUrls:priorRobots.sitemapUrls } : null });
     },
     {

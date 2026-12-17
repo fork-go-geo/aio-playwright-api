@@ -8,6 +8,17 @@ for(const [a,b] of [['const SITEMAP_DISCOVERY_PATHS =','function attachSitemapDi
  const r=await ctx.discoverSitemapFromOrigin_(origin,async u=>({status:200,ok:true,finalUrl:u,text:'<urlset><url><loc>'+origin+loc+'</loc><lastmod>'+date+'</lastmod></url></urlset>'}),{entryUrl,robots:{ok:true,status:200,sitemapUrls:[]}});
  assert.equal(r.exists,true);assert.equal(r.entryLastmod,ok?date:undefined);
  }
+ const day='2025-02-01', row='<url><loc>'+entryUrl+'</loc><lastmod>'+day+'</lastmod></url>';
+ const child=origin+'/catalog.xml',urlset='<urlset>'+row+'</urlset>';
+ const index='<sitemapindex><sitemap><loc>https://other.example/a.xml</loc></sitemap><sitemap><loc>'+child+'</loc><lastmod>2024-01-01</lastmod></sitemap></sitemapindex>';
+ const inspect=(patch,fetchChild)=>ctx.discoverSitemapFromOrigin_(origin,async u=>({status:200,ok:true,finalUrl:u,text:index,...patch}),{entryUrl,robots:{ok:true,status:200,sitemapUrls:[]},deadlineAt:Date.now()+1500,fetchChild});
+ let requests=[];
+ const found=await inspect({},async url=>{requests.push(url);return {ok:true,status:200,finalUrl:url,text:urlset}});
+ assert.deepEqual(requests,[child]);assert.equal(found.entryLastmod,day);
+ assert.ok(!(await inspect({},async()=>({status:403}))).entryLastmod);
+ assert.equal((await inspect({sitemapRootObserved:true,text:'',sitemapPrefix:'<urlset>'+row+'<url>'})).entryLastmod,day);
+ assert.ok(!(await inspect({sitemapRootObserved:true,text:'',sitemapPrefix:'<urlset>'+row.slice(0,-7)})).entryLastmod);
+ assert.equal((await inspect({entryHref:entryUrl,entryDate:day})).entryLastmod,day);
  for(const [label,expected] of [['2024年12月1日 更新','2024-12-01'],['2024年2月31日',null],['調査 2025年1月1日',null]]){
  const g={},page={evaluate:async(fn,entry)=>{ctx.location={href:entry};ctx.getComputedStyle=()=>({visibility:'visible'});ctx.document={body:{},querySelectorAll:()=>[{getClientRects:()=>[1],tagName:'H2',innerText:'新着情報',nextElementSibling:{matches:()=>true,innerText:label}}]};return fn(entry)}};
  const r=await ctx.attachNewsIndexFreshnessSignalsLight_(g,[],{entryUrl,page});
