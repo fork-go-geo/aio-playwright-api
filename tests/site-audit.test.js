@@ -38,3 +38,13 @@ const parse=text=>h.parseSubpageJsonLdLightHtml(entry,entry,200,'<body>'+text+'<
 assert.equal(parse(terms),'株式会社テスト');
 assert.equal(parse(terms+terms),null);
 assert.equal(parse('株式会社テストの広告掲載について'),null);
+const publisher={mediaTermsName:'株式会社テスト',mediaTermsUrl:base+'/terms/',operatorRelationSourceOrigin:base,url:'https://publisher.example/company/'};
+const resolve=p=>h.resolveMediaTermsIdentityV1_(publisher,p,entry,run);
+const nameOnly=resolve(null).info;
+assert.ok(nameOnly.hasOperatorInfo && !nameOnly.hasAddress && !nameOnly.hasTelephone);
+assert.equal(nameOnly.identityEvidenceV1.sourceRunId,run);
+assert.equal(nameOnly.sourceUrl,publisher.mediaTermsUrl);
+assert.equal(resolve({...identity,companyName:'株式会社別会社'}).info,null);
+const matched={...identity,sourceUrl:publisher.url,hasCompanyName:true,hasOperatorInfo:true,hasAddress:true,observationComplete:true};
+assert.equal(resolve(matched).info.address,identity.address);
+assert.equal(resolve({...matched,sourceUrl:base}).info.hasAddress,false);

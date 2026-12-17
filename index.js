@@ -5747,6 +5747,26 @@ function mediaTermsOperatorV1_($) {
 }
 
 // 記事の発行元は探索先の手がかり。規約と会社概要の双方が一致して初めて運営主体に採用する。
+function resolveMediaTermsIdentityV1_(candidate,profile,entry,run) {
+  const name=candidate.mediaTermsName, url=candidate.mediaTermsUrl;
+  const failed={info:null,reason:'media_profile_unverified'};
+  if (!name || !url || !run || !entry || !url.startsWith(candidate.operatorRelationSourceOrigin+'/') ||
+      !entry.startsWith(candidate.operatorRelationSourceOrigin+'/')) return failed;
+  if (profile?.conflict || operatorIdentityFieldsConflict_(profile,{companyName:name}))
+    return {info:null,reason:'media_profile_conflict'};
+  if (profile?.hasOperatorInfo && profile.hasAddress && profile.hasCompanyName && profile.observationComplete &&
+      profile.sourceUrl===candidate.url && profile.observed && profile.address && profile.companyName)
+    return {info:profile,reason:'media_terms_profile_match'};
+  // 規約の明示的な運営者名と当該記事の発行元が一致した場合のみ。所在地・電話は補完しない。
+  const relationEvidence={version:'operator_identity_relation_evidence_v1',kind:'explicit_same_origin_company_profile_relation',
+    explicit:true,currentRun:true,relationLabel:'利用規約の運営者と記事の発行元が一致',relationSource:'media_terms_publisher',
+    relationSourceOrigin:candidate.operatorRelationSourceOrigin,candidateSourceUrl:url,entryKey:entry,sourceRunId:run};
+  const info=normalizeOperatorIdentityInfo_({observed:true,sourceUrl:url,companyName:name,
+    extractionMethod:'media_terms_publisher',evidenceLabels:['利用規約','publisher']},'company_profile',{relationEvidence});
+  return {info:attachOperatorIdentityProbeProvenance_(info,{url,source:'media_terms_publisher',
+    operatorRelationSourceOrigin:candidate.operatorRelationSourceOrigin}),reason:'media_terms_name_only'};
+}
+
 async function mediaTermsCandidateV1_(geo, entry, opts, lightBudget) {
   try {
     const j=geo.articleSignals?.jsonLd || geo.observed?.articleSignals?.jsonLd;
@@ -5765,7 +5785,8 @@ async function mediaTermsCandidateV1_(geo, entry, opts, lightBudget) {
     const name=page?.mediaSiteOperatorV1;
     if (!page?.ok || page.finalUrl!==policy.href || !name ||
         ![name,name.replace(/^(株式会社|合同会社|有限会社)/,'')].includes(j.publisherName.normalize('NFKC').replace(/\s/g,''))) return null;
-    return {url:root.href,source:'explicit_body_operator_relation',operatorRelationSource:'explicit_body_operator_relation',
+    // 発行元トップの応答に依存せず標準の会社概要を一件だけ探索。URL自体は根拠にしない。
+    return {url:new URL('/company/',root).href,source:'explicit_body_operator_relation',operatorRelationSource:'explicit_body_operator_relation',
       operatorRelationSourceOrigin:origin,officialExternalOperatorProfile:true,operatorIdentityProbeSourceType:'company_profile',
       operatorRelationLabel:name+'（利用規約の運営者）',mediaTermsName:name,mediaTermsUrl:policy.href};
   } catch (_) {return null;}
@@ -14983,16 +15004,14 @@ async function attachCoverageSignalsToGeoSignalsLight_(geoSignalsV1, topUrl, opt
     }
     if (selectedOperatorIdentityCandidate?.mediaTermsName) {
       const candidate=selectedOperatorIdentityCandidate;
-      const valid=operatorIdentityInfo?.hasOperatorInfo && operatorIdentityInfo.hasAddress &&
-        operatorIdentityInfo.hasCompanyName && operatorIdentityInfo.observationComplete && !operatorIdentityInfo.conflict &&
-        operatorIdentityInfo.sourceUrl?.startsWith(candidate.url) &&
-        !operatorIdentityFieldsConflict_(operatorIdentityInfo,{companyName:candidate.mediaTermsName});
-      if (!valid) {
-        operatorIdentityInfo=null;
-        operatorIdentityProbe.reason='media_profile_unverified';
-      } else {
-        operatorIdentityProbe.termsUrl=candidate.mediaTermsUrl;
-        operatorIdentityProbe.reason='media_terms_profile_match';
+      operatorIdentityProbe.termsUrl=candidate.mediaTermsUrl;
+      const resolved=resolveMediaTermsIdentityV1_(candidate,operatorIdentityInfo,normalized.topUrl,opts.sourceRunId);
+      operatorIdentityInfo=resolved.info;
+      operatorIdentityProbe.reason=resolved.reason;
+      operatorIdentityProbe.profileFetchComplete=operatorIdentityProbe.observationComplete;
+      if (resolved.info) {
+        operatorIdentityProbe.observationComplete=true;
+        operatorIdentityProbe.sourceUrl=resolved.info.sourceUrl;
       }
     }
     // Fetching a formal profile and accepting its identity are separate decisions.
@@ -32420,6 +32439,7 @@ module.exports.__lightBudgetTestHooks = {
   buildFreshnessOperationSignalsFromArticleSignals_,
   extractArticleVisibleDateCandidatesFromCheerio_,
   policyContactUrlV1_, observePolicyContactV1_,
+  resolveMediaTermsIdentityV1_,
   parseSubpageJsonLdLightHtml,
   extractOperatorIdentityInfoFromHtml_,
   extractLegalOperatorInfoFromHtml_,
